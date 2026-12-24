@@ -1,0 +1,244 @@
+// Mirrors the structs that the Rust commands return.
+
+export type StartPage = "agents" | "last_opened";
+export type ExecutionMode = "shared" | "worktree";
+export type Island = "minimized" | "always" | "never";
+export type Permissions = "destructive" | "ask" | "account";
+/** Whose tool an account and its agents use: Claude Code or Codex. */
+export type Provider = "claude" | "codex";
+/** Only Codex has `ultra`. */
+export type Effort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+
+export interface Settings {
+  startPage: StartPage;
+  defaultExecutionMode: ExecutionMode;
+  permissions: Permissions;
+  island: Island;
+  /** Whether agents add to the memory at all, and below what they may add. */
+  learn: boolean;
+  learnAboutYou: boolean;
+  learnAboutProjects: boolean;
+  learnFromWork: boolean;
+  /** The model of new Claude agents. Null leaves it to the account. */
+  defaultModel: string | null;
+  /** How hard they think. Null leaves it to the account and the model. */
+  defaultEffort: Effort | null;
+  /** Both for new Codex agents. */
+  defaultCodexModel: string | null;
+  defaultCodexEffort: Effort | null;
+  notifyNeedsYou: boolean;
+  notifyDone: boolean;
+  notifyFailed: boolean;
+  /** After how many days the activity feed forgets. Null keeps everything. */
+  keepActivityDays: number | null;
+  claudePath: string | null;
+  codexPath: string | null;
+}
+
+export interface Tool {
+  path: string | null;
+  version: string | null;
+  problem: string | null;
+}
+
+export interface Environment {
+  claude: Tool;
+  codex: Tool;
+  git: Tool;
+  dataDir: string;
+  schemaVersion: number;
+  appVersion: string;
+}
+
+export interface ActivityEvent {
+  id: number;
+  kind: string;
+  certainty: "confirmed" | "inferred";
+  summary: string;
+  agentId: string | null;
+  projectName: string | null;
+  agentName: string | null;
+  createdAt: string;
+}
+
+export type Topic = "questions" | "files" | "tools" | "problems" | "progress";
+
+/** Whether macOS shows Crewisle's notifications. They are unavailable outside of an app bundle. */
+export type NoticeAccess = "granted" | "denied" | "not_asked" | "unavailable" | "";
+
+/** How much of a subscription limit was used when Claude Code or Codex last reported it. */
+export interface Limit {
+  period: "five_hour" | "day" | "seven_day" | "month";
+  /** In percent. */
+  used: number;
+  resetsAt: string;
+  reportedAt: string;
+}
+
+/** A model that a Codex account can choose. The best one, which is also the default, comes first. */
+export interface CodexModel {
+  id: string;
+  name: string;
+  hint: string;
+  efforts: Effort[];
+}
+
+export interface Account {
+  id: string;
+  name: string;
+  provider: Provider;
+  configDir: string;
+  authStatus: "unknown" | "signed_out" | "signed_in" | "error";
+  email: string | null;
+  plan: string | null;
+  isDefault: boolean;
+  projectCount: number;
+  agentCount: number;
+  checkedAt: string | null;
+  limits: Limit[];
+  signIn: { state: "in_progress" } | { state: "failed"; problem: string } | null;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  path: string;
+  accountIds: string[];
+  agentCount: number;
+  activeAgentCount: number;
+  createdAt: string;
+}
+
+export type GitStatus =
+  | {
+      state: "repository";
+      branch: string | null;
+      hasCommits: boolean;
+      changedFiles: number;
+      ahead: number;
+      behind: number;
+    }
+  | { state: "not_repository" }
+  | { state: "missing_folder" }
+  | { state: "unavailable"; problem: string };
+
+export type AgentStatus =
+  | "idle"
+  | "starting"
+  | "running"
+  | "waiting_approval"
+  | "waiting_input"
+  | "completed"
+  | "failed"
+  | "stopped";
+
+export interface Agent {
+  id: string;
+  name: string;
+  projectId: string;
+  projectName: string;
+  accountId: string;
+  accountName: string;
+  provider: Provider;
+  executionMode: ExecutionMode;
+  worktreePath: string | null;
+  branch: string | null;
+  /** What it is started with. Null leaves it to the account. */
+  model: string | null;
+  /** How hard it thinks. Null leaves it to the account and the model. */
+  effort: Effort | null;
+  /** What its tool last said it uses. */
+  modelInUse: string | null;
+  effortInUse: string | null;
+  status: AgentStatus;
+  /** The latest thing known about it. */
+  activity: string | null;
+  task: string | null;
+  startedAt: string | null;
+  canResume: boolean;
+  /** Whether its process is running. */
+  connected: boolean;
+  /** It was started before its model or effort was changed. */
+  choiceWaits: boolean;
+  /** Its connection was lost, and it is told to go on in a moment. */
+  retrying: boolean;
+}
+
+/** A copy of a picture or file that waits to be sent with a task. */
+export interface Attachment {
+  id: string;
+  name: string;
+  /** In bytes. */
+  size: number;
+  /** A small picture of it as a data URL, if it is one. */
+  preview: string | null;
+}
+
+export interface AgentDraft {
+  name: string;
+  projectId: string;
+  accountId: string;
+  executionMode: ExecutionMode;
+  model: string | null;
+  effort: Effort | null;
+}
+
+export interface MemoryEntry {
+  id: string;
+  layer: "global" | "project" | "agent" | "session";
+  projectId: string | null;
+  projectName: string | null;
+  agentId: string | null;
+  agentName: string | null;
+  category: string;
+  title: string;
+  content: string;
+  /** Your own words that an agent learned it from. */
+  said: string | null;
+  origin: "explicit" | "inferred" | "manual";
+  /** From 0 to 1. Only you can make a guess certain. */
+  confidence: number;
+  /** Agents are given what is active. `superseded` is what an agent gave up as no longer true. */
+  status: "active" | "suggested" | "superseded";
+  /** In how many sessions it came up. */
+  seen: number;
+  learnedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MemoryDraft {
+  category: string;
+  title: string;
+  content: string;
+  projectId?: string;
+  agentId?: string;
+}
+
+export type Verdict = "confirm" | "dismiss" | "restore";
+
+export interface Approval {
+  id: string;
+  agentId: string;
+  tool: string;
+  title: string;
+  detail: string;
+  reason: string | null;
+  createdAt: string;
+}
+
+/** A request that is over. */
+export interface Decision {
+  id: string;
+  agentId: string;
+  agentName: string;
+  projectName: string;
+  title: string;
+  detail: string;
+  /** `expired` when the agent went on or ended before an answer. */
+  status: "approved" | "rejected" | "expired";
+  /** `approvals` is the app itself. */
+  via: "approvals" | "island" | "terminal" | null;
+  createdAt: string;
+  decidedAt: string;
+}

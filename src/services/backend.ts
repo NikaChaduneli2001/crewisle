@@ -1,0 +1,108 @@
+import { invoke, type Channel } from "@tauri-apps/api/core";
+import type {
+  Account,
+  ActivityEvent,
+  Agent,
+  AgentDraft,
+  Approval,
+  Attachment,
+  CodexModel,
+  Decision,
+  Effort,
+  Environment,
+  GitStatus,
+  MemoryDraft,
+  MemoryEntry,
+  NoticeAccess,
+  Project,
+  Provider,
+  Settings,
+  Topic,
+  Verdict,
+} from "../types";
+
+export const getSettings = () => invoke<Settings>("get_settings");
+export const updateSettings = (patch: Partial<Settings>) => invoke<Settings>("update_settings", { patch });
+export const getEnvironment = () => invoke<Environment>("get_environment");
+export const listActivity = (limit: number, filter: { projectId?: string; agentId?: string; topic?: Topic } = {}) =>
+  invoke<ActivityEvent[]>("list_activity", { limit, ...filter });
+export const getNoticeAccess = () => invoke<NoticeAccess>("get_notice_access");
+export const openNoticeSettings = () => invoke<void>("open_notice_settings");
+
+export const listAccounts = () => invoke<Account[]>("list_accounts");
+/** What a Codex account can choose from. Without an id, those of the first one. */
+export const listCodexModels = (id?: string) => invoke<CodexModel[]>("list_codex_models", { id });
+export const addAccount = (name: string, provider: Provider) => invoke<Account>("add_account", { name, provider });
+export const renameAccount = (id: string, name: string) => invoke<void>("rename_account", { id, name });
+export const setDefaultAccount = (id: string) => invoke<void>("set_default_account", { id });
+export const checkAccount = (id: string) => invoke<Account>("check_account", { id });
+export const signInAccount = (id: string) => invoke<void>("sign_in_account", { id });
+export const cancelSignIn = (id: string) => invoke<void>("cancel_sign_in", { id });
+export const getSignInLine = (id: string) => invoke<string>("get_sign_in_line", { id });
+export const signOutAccount = (id: string) => invoke<void>("sign_out_account", { id });
+export const removeAccount = (id: string) => invoke<void>("remove_account", { id });
+
+export const listProjects = () => invoke<Project[]>("list_projects");
+export const getProjectGit = (id: string) => invoke<GitStatus>("get_project_git", { id });
+export const addProject = (path: string) => invoke<Project>("add_project", { path });
+export const renameProject = (id: string, name: string) => invoke<void>("rename_project", { id, name });
+export const setProjectAccounts = (id: string, accountIds: string[]) =>
+  invoke<void>("set_project_accounts", { id, accountIds });
+export const removeProject = (id: string) => invoke<void>("remove_project", { id });
+
+export const listAgents = () => invoke<Agent[]>("list_agents");
+export const createAgent = (draft: AgentDraft) => invoke<Agent>("create_agent", { draft });
+/** Resumes the last conversation, or begins a new one when `fresh`. */
+export const startAgent = (id: string, fresh = false) => invoke<void>("start_agent", { id, fresh });
+export const stopAgent = (id: string) => invoke<void>("stop_agent", { id });
+export const restartAgent = (id: string) => invoke<void>("restart_agent", { id });
+/** `files` are numbers of attachments. */
+export const assignTask = (id: string, task: string, files: string[] = []) =>
+  invoke<void>("assign_task", { id, task, files });
+/** Takes copies, all or none. They wait until they are sent or released. */
+export const attachFiles = (paths: string[]) => invoke<Attachment[]>("attach_files", { paths });
+/** The same for something that is in no file. `data` is base64. */
+export const attachPasted = (name: string, data: string) => invoke<Attachment>("attach_pasted", { name, data });
+export const releaseFiles = (ids: string[]) => invoke<void>("release_files", { ids });
+/** Puts files into the prompt of a running agent without sending it. */
+export const typeFiles = (id: string, files: string[]) => invoke<void>("type_files", { id, files });
+export const renameAgent = (id: string, name: string) => invoke<void>("rename_agent", { id, name });
+/** Counts from the agent's next start. Null leaves it to the account. */
+export const setAgentModel = (id: string, model: string | null) => invoke<void>("set_agent_model", { id, model });
+export const setAgentEffort = (id: string, effort: Effort | null) => invoke<void>("set_agent_effort", { id, effort });
+export const removeAgent = (id: string, keepFiles: boolean) => invoke<void>("remove_agent", { id, keepFiles });
+
+export const listApprovals = () => invoke<Approval[]>("list_approvals");
+export const listDecisions = (limit: number, filter: { projectId?: string; agentId?: string } = {}) =>
+  invoke<Decision[]>("list_decisions", { limit, ...filter });
+export const decideApproval = (id: string, approve: boolean) => invoke<void>("decide_approval", { id, approve });
+
+/** Every note, without the sessions. */
+export const listMemory = () => invoke<MemoryEntry[]>("list_memory");
+export const listMemorySessions = (agentId: string) => invoke<MemoryEntry[]>("list_memory_sessions", { agentId });
+export const searchMemory = (text: string) => invoke<MemoryEntry[]>("search_memory", { text });
+export const addMemory = (draft: MemoryDraft) => invoke<void>("add_memory", { draft });
+export const editMemory = (id: string, title: string, content: string) =>
+  invoke<void>("edit_memory", { id, title, content });
+export const judgeMemory = (id: string, verdict: Verdict) => invoke<void>("judge_memory", { id, verdict });
+export const deleteMemory = (id: string) => invoke<void>("delete_memory", { id });
+/** Forgets an agent's memory, a project's with its agents, or without either what is known about you. */
+export const forgetMemory = (scope: { projectId?: string; agentId?: string }) => invoke<void>("forget_memory", scope);
+/** What the agent would be told if it began a new conversation now. */
+export const previewMemory = (projectId: string, agentId: string) =>
+  invoke<string | null>("preview_memory", { projectId, agentId });
+export const exportMemory = (path: string) => invoke<void>("export_memory", { path });
+export const showMemoryFiles = () => invoke<void>("show_memory_files");
+
+export const attachTerminal = (id: string, output: Channel<ArrayBuffer>) =>
+  invoke<boolean>("attach_terminal", { id, output });
+export const detachTerminal = (id: string, view: number) => invoke<void>("detach_terminal", { id, view });
+export const writeTerminal = (id: string, keys: string) => invoke<void>("write_terminal", { id, keys });
+export const resizeTerminal = (id: string, cols: number, rows: number) =>
+  invoke<void>("resize_terminal", { id, cols, rows });
+
+/** Commands reject with `{ code, message }`; anything else is a failure of the bridge itself. */
+export function errorMessage(error: unknown): string {
+  if (typeof error === "object" && error !== null && "message" in error) return String(error.message);
+  return String(error);
+}

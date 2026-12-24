@@ -1,0 +1,4 @@
+# The same as minimumSystemVersion in tauri.conf.json. Rust would build for macOS 11, where
+# the Swift parts of the app need libraries that the system does not have yet.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "13.0"

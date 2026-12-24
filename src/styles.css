@@ -1,0 +1,127 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --font-round: ui-rounded, -apple-system, system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* After the logo: ivory eyes in the dark, lit cold from the left and warm from the right.
+     Cold is an agent at work, and warm is something that waits for you. */
+  --color-void: #020305;
+  --color-canvas: #05070c;
+  --color-raised: #11151f;
+  --color-line: #ffffff13;
+  --color-ink: #fff8ee;
+  --color-muted: #a9b1c3;
+  --color-faint: #838ca1;
+  --color-accent: #74dcff;
+  --color-deep: #3b82ff;
+  --color-ember: #ff8347;
+  --color-running: #74dcff;
+  --color-waiting: #ffc773;
+  --color-failed: #ff7a87;
+
+  --background-image-rim: linear-gradient(100deg, #74dcff, #3b82ff 36%, #ff8347 60%, #ffc773);
+  --background-image-warm: linear-gradient(100deg, #ff8347, #ffc773);
+  --background-image-heat: linear-gradient(90deg, #74dcff, #3b82ff 36%, #ff8347 60%, #ffc773);
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+  body {
+    @apply h-screen cursor-default overflow-hidden bg-canvas font-sans text-[13px] text-ink antialiased select-none;
+  }
+  #root {
+    @apply h-full;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* A dark shape with light on its edge and around it, like the island at the top of the screen. */
+  .island {
+    --light: var(--background-image-rim);
+    position: relative;
+    border-radius: var(--round, 38px);
+    padding: 1.75px;
+    background: var(--light);
+    transition: border-radius 0.2s;
+  }
+  .island::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: var(--light);
+    filter: blur(24px);
+    opacity: 0.5;
+    transition: opacity 0.25s;
+  }
+  .island:focus-within::before,
+  .island.is-warm::before {
+    opacity: 0.75;
+  }
+  .island.is-warm {
+    --light: var(--background-image-warm);
+  }
+  .island > div {
+    border-radius: calc(var(--round, 38px) - 1.75px);
+    background: var(--color-void);
+    transition: border-radius 0.2s;
+  }
+
+  /* What the island throws on the ground below it. */
+  .sky {
+    background:
+      radial-gradient(38rem 22rem at 24% 108%, rgb(59 130 255 / 0.4), transparent 72%),
+      radial-gradient(37rem 21rem at 78% 108%, rgb(255 131 71 / 0.3), transparent 72%);
+  }
+  .sky.is-warm {
+    background: radial-gradient(46rem 24rem at 50% 110%, rgb(255 131 71 / 0.4), transparent 72%);
+  }
+
+  .toggle {
+    position: relative;
+    width: 38px;
+    height: 23px;
+    flex: none;
+    appearance: none;
+    border-radius: 99px;
+    background: #ffffff24;
+    transition: background-color 0.15s;
+  }
+  .toggle::before {
+    content: "";
+    position: absolute;
+    top: 2.5px;
+    left: 2.5px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #c9cdd8;
+    transition: transform 0.15s;
+  }
+  .toggle:checked {
+    background: linear-gradient(100deg, #3f9dff, #3b82ff);
+  }
+  .toggle:checked::before {
+    background: #fff;
+    transform: translateX(15px);
+  }
+  .toggle:disabled {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

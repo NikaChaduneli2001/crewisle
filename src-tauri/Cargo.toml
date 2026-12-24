@@ -1,0 +1,45 @@
+[package]
+name = "crewisle"
+version = "0.1.0"
+description = "Control center for multiple Claude Code and Codex accounts, projects and agents"
+edition = "2021"
+rust-version = "1.94"
+
+[lib]
+name = "crewisle_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite_migration = "2"
+base64 = "0.23"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+libc = "0.2"
+portable-pty = "0.9"
+regex = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["net", "sync"] }
+rfd = { version = "0.18", default-features = false }
+thiserror = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev.package."*"]
+opt-level = 1
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
