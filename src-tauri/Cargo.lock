@@ -604,6 +604,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "chrono",
+ "glob",
  "libc",
  "portable-pty",
  "regex",

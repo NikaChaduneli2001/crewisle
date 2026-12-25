@@ -9,9 +9,10 @@ use std::{
         mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
+use chrono::DateTime;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
@@ -1096,7 +1097,9 @@ pub fn folder(agent: &Agent) -> AppResult<PathBuf> {
 fn destroys(session: &Session, tool: &str, payload: &Value) -> Option<&'static str> {
     let command = payload["tool_input"]["command"].as_str().filter(|_| session.guarded && matches!(tool, "Bash" | "Monitor"))?;
     // Where the agent's shell is now, which it can change.
-    permissions::destroys(command, Path::new(payload["cwd"].as_str().unwrap_or(&session.cwd)))
+    let folder = Path::new(payload["cwd"].as_str().unwrap_or(&session.cwd));
+    let since = DateTime::parse_from_rfc3339(&session.started_at).map_or_else(|_| SystemTime::now(), SystemTime::from);
+    permissions::destroys(command, folder, since)
 }
 
 fn not_running() -> AppError {

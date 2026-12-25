@@ -1,4 +1,9 @@
-use std::{path::Path, process::Command, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
 
 use serde::Serialize;
 
@@ -40,13 +45,54 @@ pub fn status(path: &Path) -> GitStatus {
     }
 }
 
-/// Whether Git ignores all of `target`, so that nothing in it was ever meant to be kept there.
-/// What is not there at all counts too.
-pub fn is_only_ignored(folder: &Path, target: &Path) -> bool {
-    let name = target.to_string_lossy();
-    folder.join(target).symlink_metadata().is_err()
-        || (run(folder, &["check-ignore", "-q", "--", &name]).is_ok()
-            && run(folder, &["ls-files", "--", &name]).is_ok_and(|tracked| tracked.is_empty()))
+/// Paths that Git has no copy of.
+#[derive(Default)]
+pub struct Uncopied {
+    /// It leaves them out. One that is tracked is none of those, whatever the rules say.
+    pub ignored: Vec<PathBuf>,
+    /// They are in no repository.
+    pub outside: Vec<PathBuf>,
+}
+
+/// Which of `paths` Git has no copy of. It is asked in the folder of each, because one that an
+/// agent works in can hold several repositories.
+pub fn uncopied(paths: impl IntoIterator<Item = PathBuf>) -> Uncopied {
+    let mut folders: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+    for path in paths {
+        if let (Some(folder), Some(name)) = (path.parent(), path.file_name()) {
+            // Without the dot, a colon at its start would have a meaning of its own.
+            folders.entry(folder.to_owned()).or_default().push(format!("./{}", name.to_string_lossy()));
+        }
+    }
+    let ask = |folder: &Path, names: &[String]| {
+        let mut command = command(folder)?;
+        command.args(["check-ignore", "-z", "--stdin"]);
+        run_command(command, Some(names.join("\0").into_bytes()))
+    };
+    let mut found = Uncopied::default();
+    for (folder, names) in folders {
+        match ask(&folder, &names) {
+            Ok(listed) => {
+                found.ignored.extend(listed.split('\0').filter(|name| !name.is_empty()).map(|name| folder.join(name)));
+            }
+            Err(problem) if problem.contains("not a git repository") => {
+                found.outside.extend(names.iter().map(|name| folder.join(name)));
+            }
+            Err(_) => {} // It also fails when it ignores none of them.
+        }
+    }
+    found
+}
+
+pub fn ignored(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    uncopied(paths).ignored
+}
+
+/// Whether Git has nothing of what is at `path`, as far as it can tell.
+pub fn is_untracked(path: &Path) -> bool {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { return false };
+    let name = name.to_string_lossy();
+    run(folder, &["--literal-pathspecs", "ls-files", "--", &name]).is_ok_and(|tracked| tracked.is_empty())
 }
 
 /// Runs Git in `path` and returns what it printed, or its first line of complaint.

@@ -461,12 +461,22 @@ fn only_destructive_commands_ask_by_default() {
     w.until_status(&id, Status::Completed);
     assert!(w.project.join("keep").exists());
 
+    fs::write(w.project.join(".gitignore"), "*.db\n").unwrap();
+    fs::write(w.project.join("dev.db"), "").unwrap();
+    w.assign(&id, "RUN<F=dev.db; rm -f $F made.txt>");
+    let request = w.request(&id);
+    assert_eq!(request.title, "Delete a file that Git has no copy of");
+    w.runtime.decide(&request.id, false, Via::App).unwrap();
+    w.until_status(&id, Status::Completed);
+    assert!(w.project.join("dev.db").exists());
+
     fs::create_dir_all(w.project.join("node_modules/a")).unwrap();
     w.assign(&id, "RUN<rm -rf node_modules>");
     w.until(&id, "it is told", || w.get(&id).task.as_deref() == Some("RUN<rm -rf node_modules>"));
     w.until_status(&id, Status::Completed);
     assert!(!w.project.join("node_modules").exists());
-    assert_eq!(w.decisions(), [decision("rejected", "approvals")], "what is installed again is not asked about");
+    let asked = [decision("rejected", "approvals"), decision("rejected", "approvals")];
+    assert_eq!(w.decisions(), asked, "what is installed again is not asked about");
 }
 
 #[test]

@@ -254,9 +254,15 @@ Codex runs a hook only after someone has reviewed it. Crewisle vouches for its o
 
 ### What agents ask about
 
-By default an agent asks only before it destroys something that can't be brought back: deleting a folder with work in it, throwing away uncommitted changes, force pushing, dropping a database and the like.
+By default an agent asks only before it destroys something that can't be brought back: deleting a folder with work in it or a file that Git has no copy of, throwing away uncommitted changes, force pushing, dropping a database and the like.
 
 - Before each command, a hook has Crewisle read it (`agents/permissions.rs`, with a small shell reader in `permissions/shell.rs`). It looks inside `sh -c`, `xargs`, `find -exec` and `$(…)` too.
+- A single file is asked about when Git ignores it, such as a local database or `.env`: then nobody has a copy of it, and neither does Crewisle. Names like `*.db` are looked up first, and Git is asked in the file's own folder, because a project can hold several repositories.
+- A name that the command sets itself is followed (`F=dev.db; rm "$F"`, `for f in *.db`). If only the running command knows it, as in `rm "$FILE"`, the agent asks.
+- Writing over such a file is asked about too, unless it is empty: with `>`, `cp`, `mv`, `tee` or `truncate`. Adding to its end with `>>` is not.
+- Without Git nobody has a copy of anything, so a file is asked about if it was there before the agent began. What the agent made since then it can delete. After a restart, its files from before count as having been there.
+- On another computer Crewisle can't look, so deleting over `ssh` is always asked about, except in `/tmp`.
+- What is let pass: what a script or a program deletes by itself, what an agent changes with its own editing tools, and writing over a file whose name is not known, that is on another computer or in a project without Git.
 - What is built or installed again does not count: `node_modules`, `dist`, caches, temporary files, or a folder that Git ignores entirely.
 - Crewisle only ever adds a question. It approves nothing by itself. Claude Code's auto mode still blocks what it finds dangerous, and Codex's sandbox and reviewer still hold.
 - What an agent types into a program that is already running, such as an open shell, is not looked at.
