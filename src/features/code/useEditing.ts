@@ -3,7 +3,7 @@ import { useCallback, useLayoutEffect, useMemo } from "react";
 import { useAction } from "../../hooks/useAction";
 import { useCommand } from "../../hooks/useCommand";
 import { saveFile } from "../../services/backend";
-import { getEdit, isUnsaved, setEdit, useEdit } from "../../store/edits";
+import { getEdit, isUnsaved, knows, setEdit, useEdit } from "../../store/edits";
 import type { Content, Sides } from "../../types";
 import { unified } from "./editor";
 import { follow, type FileState } from "./merge";
@@ -24,7 +24,7 @@ export function useEditing(agentId: string, path: string, sides: Sides | undefin
   }, [agentId, path, edit, kept]);
 
   const isChanged = isUnsaved(edit);
-  const isKnown = !file || edit?.version === file.version || !!edit?.former?.includes(file.version);
+  const isKnown = !file || !edit || knows(edit, file.version);
   /** The file is another by now, in the same lines. */
   const isBehind = !busy && isChanged && !isKnown;
 

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useLive } from "../../hooks/useLive";
+import { useKept } from "../../hooks/useLive";
 import { useOnFocus } from "../../hooks/useOnFocus";
 import { listChanges } from "../../services/backend";
 import type { Since } from "../../types";
@@ -21,7 +21,7 @@ export function useChanges(agentId: string) {
       return { asked: since, changes: await listChanges(agentId, since) };
     };
   }, [agentId, since]);
-  const { data, error, reload } = useLive(load, "activity:appended");
+  const { data, error, reload } = useKept(`changes ${agentId} ${since}`, load, "activity:appended");
   useOnFocus(reload);
 
   const known = data?.changes.state === "known" ? data.changes : undefined;

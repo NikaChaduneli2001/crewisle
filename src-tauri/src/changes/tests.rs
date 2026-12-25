@@ -227,6 +227,21 @@ fn a_folder_without_git_still_shows_its_code() {
 }
 
 #[test]
+fn repositories_side_by_side_say_themselves_what_is_code() {
+    let w = world(false);
+    w.write("notes.md", "x\n");
+    for name in ["app", "libs/shared"] {
+        w.write(&format!("{name}/.gitignore"), "dist\n");
+        w.write(&format!("{name}/src/ფაილი.ts"), "x\n");
+        w.write(&format!("{name}/dist/built.js"), "x\n");
+        git::run(&w.folder().join(name), &["init", "-b", "main"]).unwrap();
+    }
+    let expected = ["app/.gitignore", "app/src/ფაილი.ts", "libs/shared/.gitignore", "libs/shared/src/ფაილი.ts", "notes.md"];
+    assert_eq!(files(w.folder()).unwrap().paths, expected);
+    assert_eq!(w.read(Since::Task, "app/src/ფაილი.ts").1, text("x\n"));
+}
+
+#[test]
 fn a_project_inside_a_repository_sees_only_itself() {
     let mut w = world(true);
     w.write("app/code.txt", "1\n");

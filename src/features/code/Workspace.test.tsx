@@ -271,6 +271,59 @@ test("a change between the last look and saving is not written over", async () =
   expect(backend.sides.after).toEqual({ kind: "text", text: "mine\nb\ntheirs" });
 });
 
+const never = () => new Promise<never>(() => undefined);
+const click = async (name: string | RegExp) => fireEvent.click(await button(name));
+
+test("going back shows at once what was there, while it is read again", async () => {
+  await openAgent();
+  await press(/^Changes/);
+  await press(/a\.ts/);
+  await press("Code");
+  await screen.findByText("src/a.ts: new, marked");
+  await button(/^c\.ts/);
+
+  Object.assign(backend.overrides, { list_changes: never, list_files: never, read_file: never });
+  await click(/^Changes/);
+  screen.getByText("src/a.ts: old → new, split");
+  await click("Code");
+  screen.getByText("src/a.ts: new, marked");
+  screen.getByRole("button", { name: /^c\.ts/ });
+});
+
+test("a file does not wait for the list of all files", async () => {
+  backend.overrides.list_files = never;
+  await openAgent();
+  await press("Code");
+  await screen.findByText("logo.png: new, marked");
+  expect(screen.queryByRole("navigation", { name: "Files" })).toBeNull();
+});
+
+test("an edit is not joined with how the file was before it", async () => {
+  backend.overrides.list_changes = ({ since }) => ({ ...backend.changes, since });
+  await openCode("one");
+  await press(/^Changes/);
+  await says("one");
+  const since = (value: string) => fireEvent.change(screen.getByLabelText("Which changes"), { target: { value } });
+  since("commit");
+  await waitFor(() => expect(screen.getByLabelText<HTMLSelectElement>("Which changes").value).toBe("commit"));
+  await writeElsewhere("two", "2");
+  await waitFor(async () => expect((await code()).value).toBe("two"), { timeout: 3000 });
+  await write("two and mine");
+
+  let answer = () => {};
+  const { sides } = backend;
+  backend.overrides.read_file = () => new Promise((resolve) => (answer = () => resolve(sides)));
+  since("task");
+  await waitFor(() => expect(screen.getByLabelText<HTMLSelectElement>("Which changes").value).toBe("task"));
+  await click("Conversation");
+  await click(/^Changes/);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByLabelText("Code")).toBeNull();
+  await act(async () => answer());
+  await says("two and mine");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("what is not saved is only dropped when the person says so", async () => {
   await openCode("new");
   await write("mine");

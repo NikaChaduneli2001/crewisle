@@ -15,6 +15,10 @@ export interface Edit {
 /** By the agent in whose folder the file is, and by its path. They last while the app is open. */
 const useEdits = create<Record<string, Record<string, Edit>>>(() => ({}));
 
+/** Whether the edit was made with this state of the file in view, or one from after it. */
+export const knows = (edit: Edit, version: string | null) =>
+  edit.version === version || !!edit.former?.includes(version);
+
 export const isUnsaved = (edit?: Edit) => !!edit && edit.text !== edit.base;
 
 const unsavedIn = (files: Record<string, Edit> = {}) => Object.keys(files).filter((path) => isUnsaved(files[path]));

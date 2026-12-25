@@ -8,6 +8,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// How long to wait before looking again whether a tool has ended: a quarter of the time it has
+/// taken so far, within these. Git often needs only a few milliseconds, and opening a file or the
+/// changes takes several of its answers, one after another.
+const PAUSE: (Duration, Duration) = (Duration::from_millis(1), Duration::from_millis(20));
+
 #[derive(Debug)]
 pub struct Finished {
     pub success: bool,
@@ -48,11 +53,11 @@ pub fn run_with(mut command: Command, input: Option<Vec<u8>>, timeout: Duration)
     let stdout = child.stdout.take().map(drain);
     let stderr = child.stderr.take().map(drain);
 
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            Ok(None) if started.elapsed() < timeout => thread::sleep((started.elapsed() / 4).clamp(PAUSE.0, PAUSE.1)),
             _ => {
                 end(&mut child);
                 return Err("Did not answer in time".into());

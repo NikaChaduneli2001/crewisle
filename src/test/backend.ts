@@ -4,6 +4,7 @@ import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach } from "vitest";
+import { forgetKept } from "../hooks/useLive";
 import { clearDrafts } from "../store/drafts";
 import { clearEdits } from "../store/edits";
 import { useNavigation, type Page } from "../store/navigation";
@@ -224,6 +225,7 @@ export function useBackend() {
     clearDrafts();
     hideShells();
     clearEdits();
+    forgetKept();
     localStorage.clear();
     backend = initial();
     mockWindows("main");

@@ -263,24 +263,40 @@ fn content(text: String) -> Content {
 
 /// The project's files, without those that Git ignores.
 fn files(folder: &Path) -> AppResult<Files> {
-    let list = |arguments: &[&str]| git::run(folder, &[&["ls-files", "-z"], arguments].concat());
-    let mut paths: BTreeSet<String> = match list(&["--cached", "--others", "--exclude-standard"]) {
-        Ok(listed) => listed.split('\0').filter(|path| !path.is_empty() && !path.ends_with('/')).map(String::from).collect(),
+    let paths = match listed(folder) {
+        Ok(paths) => paths,
         Err(problem) if is_no_repository(&problem) => walk(folder),
         Err(problem) => return Err(AppError::Tool(problem)),
     };
-    for gone in list(&["--deleted"]).unwrap_or_default().split('\0') {
-        paths.remove(gone);
-    }
     let more = paths.len() > MAX_FILES;
     Ok(Files { paths: paths.into_iter().take(MAX_FILES).collect(), more })
 }
 
+/// The files of a repository, as Git tells them.
+fn listed(folder: &Path) -> Result<BTreeSet<String>, String> {
+    let list = |arguments: &[&str]| git::run(folder, &[&["ls-files", "-z"], arguments].concat());
+    let all = list(&["--cached", "--others", "--exclude-standard"])?;
+    let mut paths: BTreeSet<_> =
+        all.split('\0').filter(|path| !path.is_empty() && !path.ends_with('/')).map(String::from).collect();
+    for gone in list(&["--deleted"]).unwrap_or_default().split('\0') {
+        paths.remove(gone);
+    }
+    Ok(paths)
+}
+
+/// The files of a folder that is no repository. Those inside it are asked themselves, or what they
+/// ignore, such as builds and worktrees, would leave no room for the code.
 fn walk(folder: &Path) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let mut open = vec![PathBuf::new()];
     while let Some(inner) = open.pop().filter(|_| found.len() <= MAX_FILES) {
-        for entry in fs::read_dir(folder.join(&inner)).into_iter().flatten().flatten() {
+        let full = folder.join(&inner);
+        let repository = if full.join(".git").exists() { listed(&full).ok() } else { None };
+        if let Some(paths) = repository {
+            found.extend(paths.iter().map(|path| inner.join(path).to_string_lossy().into_owned()));
+            continue;
+        }
+        for entry in fs::read_dir(full).into_iter().flatten().flatten() {
             let (name, path) = (entry.file_name(), inner.join(entry.file_name()));
             match entry.file_type() {
                 Ok(kind) if kind.is_dir() && !NOT_CODE.iter().any(|skipped| name == *skipped) => open.push(path),

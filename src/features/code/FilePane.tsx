@@ -1,8 +1,9 @@
 import { FileDiff, FileCode, Save, Undo2, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Button } from "../../components/Controls";
-import { useLive } from "../../hooks/useLive";
+import { useKept } from "../../hooks/useLive";
 import { readFile } from "../../services/backend";
+import { knows, useEdit } from "../../store/edits";
 import type { Change, Content, Since } from "../../types";
 import { CodeView } from "./CodeView";
 import { Counts, UnsavedDot } from "./Counts";
@@ -39,7 +40,10 @@ export function FilePane({ agentId, since, path, change, look, diff, onSwitch, o
   const oldPath = change?.oldPath ?? null;
   // `look` is not used, but asks for a new one.
   const load = useCallback(() => readFile(agentId, since, path, oldPath), [agentId, since, path, oldPath, look]);
-  const { data: sides, error, reload } = useLive(load);
+  const { data, isFormer, error, reload } = useKept(`file ${agentId} ${since} ${path}\0${oldPath}`, load);
+  // An edit is joined with what is new in the file, which must not be something older than it.
+  const edited = useEdit(agentId, path);
+  const sides = isFormer && data && edited && !knows(edited, data.version) ? undefined : data;
   const lookAgain = useCallback(() => {
     void reload();
     onSaved();

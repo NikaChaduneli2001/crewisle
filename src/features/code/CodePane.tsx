@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronRight, FileCode, Folder as FolderIcon, FolderOpen } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Empty } from "../../components/Page";
-import { useLive } from "../../hooks/useLive";
+import { useKept } from "../../hooks/useLive";
 import { listFiles } from "../../services/backend";
 import { useUnsaved } from "../../store/edits";
 import type { Change } from "../../types";
@@ -15,6 +15,7 @@ const MAX_FOUND = 200;
 const MAX_OPENED = 12;
 /** In pixels. A file has no chevron, and its icon is below that of a folder. */
 const [INDENT, STEP, CHEVRON] = [8, 12, 21];
+const TREE = "flex w-60 shrink-0 flex-col border-r border-line";
 
 interface Props {
   agentId: string;
@@ -30,7 +31,7 @@ export function CodePane({ agentId, changes, chosen, onChoose, onOnlyChanges }: 
   // `look` is not used, but asks for a new one: files come and go with it.
   const load = useCallback(() => listFiles(agentId), [agentId, look]);
   const unsaved = useUnsaved(agentId);
-  const { data, error } = useLive(load);
+  const { data, error } = useKept(`files ${agentId}`, load);
   const changed = useMemo(() => new Map(known?.files.map((file) => [file.path, file])), [known]);
   // Deleted ones are in the tree too, to show how they were, or what of them is not saved.
   const paths = useMemo(
@@ -42,14 +43,20 @@ export function CodePane({ agentId, changes, chosen, onChoose, onOnlyChanges }: 
   const shown = chosen ?? first;
   const change = shown === undefined ? undefined : changed.get(shown);
   if (error && !data) return <p className="px-5 py-4 text-failed">{error}</p>;
-  if (!data) return null;
+  // The file does not wait for the list.
   return (
     <>
-      <Tree paths={paths} more={data.more} changed={changed} unsaved={unsaved} shown={shown} onChoose={onChoose} />
+      {data ? (
+        <Tree paths={paths} more={data.more} changed={changed} unsaved={unsaved} shown={shown} onChoose={onChoose} />
+      ) : (
+        <div className={TREE} />
+      )}
       {shown === undefined ? (
-        <div className="px-4">
-          <Empty title="Choose a file">Its code is shown here, and you can change it. ⌘S saves.</Empty>
-        </div>
+        data && (
+          <div className="px-4">
+            <Empty title="Choose a file">Its code is shown here, and you can change it. ⌘S saves.</Empty>
+          </div>
+        )
       ) : (
         <FilePane
           key={shown}
@@ -146,7 +153,7 @@ function Tree({ paths, more, changed, unsaved, shown, onChoose }: TreeProps) {
   );
 
   return (
-    <nav aria-label="Files" className="flex w-60 shrink-0 flex-col border-r border-line">
+    <nav aria-label="Files" className={TREE}>
       <input
         type="search"
         aria-label="Find a file"

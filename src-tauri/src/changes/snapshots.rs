@@ -18,8 +18,17 @@ const MAX_NEW_FILE: u64 = 20 * 1024 * 1024;
 
 pub struct Snapshots {
     root: PathBuf,
-    /// Snapshots of one agent share an index, so they are taken one after another.
-    turns: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    turns: Mutex<HashMap<String, Arc<Turn>>>,
+}
+
+/// What of one agent only one can be at. Who needs both takes the index first.
+#[derive(Default)]
+struct Turn {
+    /// Its snapshots share an index, so they are taken one after another.
+    index: Mutex<()>,
+    /// The start of its task, which can be read while a snapshot is taken: that takes a while, and
+    /// a file that is opened should not have to wait for it.
+    start: Mutex<()>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -34,7 +43,7 @@ impl Snapshots {
     /// Remembers the folder as it is now, before the agent begins a task.
     pub fn begin(&self, agent_id: &str, folder: &Path) -> Result<(), String> {
         let turn = self.turn(agent_id);
-        let _turn = lock(&turn);
+        let _turn = (lock(&turn.index), lock(&turn.start));
         // What was kept for the task before is of no use any more. If this fails, an old start
         // must not pass for the new one either.
         self.delete(agent_id)?;
@@ -45,20 +54,20 @@ impl Snapshots {
     /// The tree from the start of the agent's task, if one was taken.
     pub fn base(&self, agent_id: &str) -> Option<String> {
         let turn = self.turn(agent_id);
-        let _turn = lock(&turn);
+        let _turn = lock(&turn.start);
         fs::read_to_string(self.root.join(agent_id).join("base")).ok()
     }
 
     /// The tree of the folder as it is now.
     pub fn now(&self, agent_id: &str, folder: &Path) -> Result<String, String> {
         let turn = self.turn(agent_id);
-        let _turn = lock(&turn);
+        let _turn = lock(&turn.index);
         self.take(agent_id, folder)
     }
 
     pub fn forget(&self, agent_id: &str) -> Result<(), String> {
         let turn = self.turn(agent_id);
-        let _turn = lock(&turn);
+        let _turn = (lock(&turn.index), lock(&turn.start));
         lock(&self.turns).remove(agent_id);
         self.delete(agent_id)
     }
@@ -75,7 +84,7 @@ impl Snapshots {
         Ok(command)
     }
 
-    fn turn(&self, agent_id: &str) -> Arc<Mutex<()>> {
+    fn turn(&self, agent_id: &str) -> Arc<Turn> {
         lock(&self.turns).entry(agent_id.to_owned()).or_default().clone()
     }
 
@@ -152,5 +161,25 @@ fn is_kept(full: &Path, path: &str, is_new: bool) -> bool {
         Ok(about) if about.is_file() => (!is_new || about.len() <= MAX_NEW_FILE) && File::open(full).is_ok(),
         Ok(about) => about.is_symlink() || about.is_dir(),
         Err(_) => !is_new,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    use super::*;
+
+    #[test]
+    fn the_start_of_a_task_can_be_read_while_a_snapshot_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("x")).unwrap();
+        fs::write(dir.path().join("x/base"), "tree").unwrap();
+        let snapshots = Arc::new(Snapshots::new(dir.path().into()));
+        let turn = snapshots.turn("x");
+        let _taking = lock(&turn.index);
+        let (sender, base) = mpsc::channel();
+        thread::spawn(move || sender.send(snapshots.base("x")));
+        assert_eq!(base.recv_timeout(Duration::from_secs(10)).unwrap().as_deref(), Some("tree"));
     }
 }
