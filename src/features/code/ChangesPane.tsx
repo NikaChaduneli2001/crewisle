@@ -1,7 +1,8 @@
 import { Button } from "../../components/Controls";
 import { Empty } from "../../components/Page";
+import { useUnsaved } from "../../store/edits";
 import type { Change } from "../../types";
-import { Counts, KindLetter } from "./Counts";
+import { Counts, KindLetter, UnsavedDot } from "./Counts";
 import { FilePane } from "./FilePane";
 import { folderOf, nameOf } from "./tree";
 import type { ChangesState } from "./useChanges";
@@ -25,6 +26,7 @@ interface Props {
 /** The files an agent changed, and what changed in one of them. */
 export function ChangesPane({ agentId, changes, layout, chosen, onChoose, onWholeFile }: Props) {
   const { known, isRepository, since, setSince } = changes;
+  const unsaved = useUnsaved(agentId);
   if (!isRepository) {
     return (
       <div className="px-4">
@@ -53,15 +55,24 @@ export function ChangesPane({ agentId, changes, layout, chosen, onChoose, onWhol
   const shown = files.find((it) => it.path === chosen) ?? files.find((it) => it.added !== null) ?? files[0]!;
   return (
     <>
-      <ChangeList files={files} more={known.count - files.length} shown={shown.path} onChoose={onChoose} />
+      <ChangeList
+        files={files}
+        more={known.count - files.length}
+        unsaved={unsaved}
+        shown={shown.path}
+        onChoose={onChoose}
+      />
       <FilePane
+        key={shown.path}
         agentId={agentId}
         since={since}
         path={shown.path}
         change={shown}
-        version={known}
+        look={changes.look}
         diff={layout}
         onSwitch={() => onWholeFile(shown.path)}
+        onEdit={() => onChoose(shown.path)}
+        onSaved={changes.reload}
       />
     </>
   );
@@ -71,11 +82,12 @@ interface ListProps {
   files: Change[];
   /** How many are not listed. */
   more: number;
+  unsaved: string[];
   shown: string;
   onChoose: (path: string) => void;
 }
 
-function ChangeList({ files, more, shown, onChoose }: ListProps) {
+function ChangeList({ files, more, unsaved, shown, onChoose }: ListProps) {
   const folders = new Map<string, Change[]>();
   for (const file of files) {
     const folder = folderOf(file.path);
@@ -105,6 +117,7 @@ function ChangeList({ files, more, shown, onChoose }: ListProps) {
               <span className={`flex-1 truncate ${file.kind === "deleted" ? "text-muted line-through" : ""}`}>
                 {nameOf(file.path)}
               </span>
+              {unsaved.includes(file.path) && <UnsavedDot />}
               <Counts added={file.added} removed={file.removed} />
             </button>
           ))}

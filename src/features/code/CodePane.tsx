@@ -3,8 +3,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Empty } from "../../components/Page";
 import { useLive } from "../../hooks/useLive";
 import { listFiles } from "../../services/backend";
+import { useUnsaved } from "../../store/edits";
 import type { Change } from "../../types";
-import { KINDS, KindLetter } from "./Counts";
+import { KINDS, KindLetter, UnsavedDot } from "./Counts";
 import { FilePane } from "./FilePane";
 import { foldersAbove, nameOf, toTree, type Folder } from "./tree";
 import type { ChangesState } from "./useChanges";
@@ -25,13 +26,17 @@ interface Props {
 
 /** All of the code in an agent's folder, with what it changed marked in it. */
 export function CodePane({ agentId, changes, chosen, onChoose, onOnlyChanges }: Props) {
-  const { known, since } = changes;
-  // `known` is not used, but asks for a new look: files come and go with it.
-  const load = useCallback(() => listFiles(agentId), [agentId, known]);
+  const { known, since, look } = changes;
+  // `look` is not used, but asks for a new one: files come and go with it.
+  const load = useCallback(() => listFiles(agentId), [agentId, look]);
+  const unsaved = useUnsaved(agentId);
   const { data, error } = useLive(load);
   const changed = useMemo(() => new Map(known?.files.map((file) => [file.path, file])), [known]);
-  // Deleted ones are in the tree too, to show how they were.
-  const paths = useMemo(() => [...new Set([...(data?.paths ?? []), ...changed.keys()])], [data, changed]);
+  // Deleted ones are in the tree too, to show how they were, or what of them is not saved.
+  const paths = useMemo(
+    () => [...new Set([...(data?.paths ?? []), ...changed.keys(), ...unsaved])],
+    [data, changed, unsaved],
+  );
 
   const [first] = changed.keys();
   const shown = chosen ?? first;
@@ -40,19 +45,22 @@ export function CodePane({ agentId, changes, chosen, onChoose, onOnlyChanges }: 
   if (!data) return null;
   return (
     <>
-      <Tree paths={paths} more={data.more} changed={changed} shown={shown} onChoose={onChoose} />
+      <Tree paths={paths} more={data.more} changed={changed} unsaved={unsaved} shown={shown} onChoose={onChoose} />
       {shown === undefined ? (
         <div className="px-4">
-          <Empty title="Choose a file">Its code is shown here. Nothing can be changed by accident.</Empty>
+          <Empty title="Choose a file">Its code is shown here, and you can change it. ⌘S saves.</Empty>
         </div>
       ) : (
         <FilePane
+          key={shown}
           agentId={agentId}
           since={since}
           path={shown}
           change={change}
-          version={known}
+          look={look}
           onSwitch={change && (() => onOnlyChanges(shown))}
+          onEdit={() => onChoose(shown)}
+          onSaved={changes.reload}
         />
       )}
     </>
@@ -63,13 +71,16 @@ interface TreeProps {
   paths: string[];
   more: boolean;
   changed: Map<string, Change>;
+  unsaved: string[];
   shown?: string;
   onChoose: (path: string) => void;
 }
 
-function Tree({ paths, more, changed, shown, onChoose }: TreeProps) {
+function Tree({ paths, more, changed, unsaved, shown, onChoose }: TreeProps) {
   const [wanted, setWanted] = useState("");
-  const [open, setOpen] = useState(() => new Set([...changed.keys()].slice(0, MAX_OPENED).flatMap(foldersAbove)));
+  const [open, setOpen] = useState(
+    () => new Set([...[...changed.keys()].slice(0, MAX_OPENED), ...unsaved].flatMap(foldersAbove)),
+  );
   const root = useMemo(() => toTree(paths), [paths]);
   const text = wanted.trim().toLowerCase();
   const found = useMemo(() => (text ? paths.filter((path) => path.toLowerCase().includes(text)) : []), [paths, text]);
@@ -101,6 +112,7 @@ function Tree({ paths, more, changed, shown, onChoose }: TreeProps) {
       >
         <FileCode size={14} strokeWidth={1.8} aria-hidden className="shrink-0" />
         <span className={`flex-1 truncate ${kind === "deleted" ? "line-through" : ""}`}>{label}</span>
+        {unsaved.includes(path) && <UnsavedDot />}
         {kind && <KindLetter kind={kind} />}
       </button>
     );

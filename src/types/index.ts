@@ -159,6 +159,8 @@ export type Content =
 export interface Sides {
   before: Content;
   after: Content;
+  /** Which state of the file `after` is. Null for one that is gone or can't be edited here. */
+  version: string | null;
 }
 
 export interface Files {

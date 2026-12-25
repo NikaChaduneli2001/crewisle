@@ -1,12 +1,14 @@
-//! What an agent has changed in its folder, and the code there. It is only read: Crewisle itself
-//! changes no project files.
+//! What an agent has changed in its folder, and the code there. Files are only written when the
+//! person saves what they changed in one.
 
+mod save;
 mod snapshots;
 
 use std::{
     collections::{BTreeSet, HashMap},
     fs,
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use serde::{Deserialize, Serialize};
@@ -80,6 +82,18 @@ pub struct Change {
 pub struct Sides {
     before: Content,
     after: Content,
+    /// Which state of the file `after` is. Absent for one that is gone or can't be edited here.
+    version: Option<String>,
+}
+
+/// How many files the person has changed in the window and not saved.
+#[derive(Default)]
+pub struct Unsaved(AtomicUsize);
+
+impl Unsaved {
+    pub fn count(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -175,15 +189,15 @@ fn read(
     path: &str,
     old_path: Option<&str>,
 ) -> AppResult<Sides> {
-    let after = current(folder, path)?;
+    let (after, version) = current(folder, path)?;
     match git::run(folder, &["rev-parse", "--git-dir"]) {
         // There is nothing to compare with, so nothing counts as changed.
-        Err(problem) if is_no_repository(&problem) => return Ok(Sides { before: after.clone(), after }),
+        Err(problem) if is_no_repository(&problem) => return Ok(Sides { before: after.clone(), after, version }),
         result => result.map_err(AppError::Tool)?,
     };
     let (_, tree) = base(snapshots, agent, folder, since)?;
     let before = former(snapshots, agent, folder, &tree, old_path.unwrap_or(path)).map_err(AppError::Tool)?;
-    Ok(Sides { before, after })
+    Ok(Sides { before, after, version })
 }
 
 /// A file as it was in `tree`.
@@ -205,26 +219,42 @@ fn former(snapshots: &Snapshots, agent: &Agent, folder: &Path, tree: &str, path:
     }
 }
 
-/// A file as it is on the disk.
-fn current(folder: &Path, path: &str) -> AppResult<Content> {
+/// Where a file is, if that is really in the folder.
+fn locate(folder: &Path, path: &str) -> AppResult<PathBuf> {
     let is_inside = Path::new(path).components().all(|part| matches!(part, Component::Normal(_)));
     let full = folder.join(path);
-    let Ok(about) = full.symlink_metadata().map_err(drop) else { return Ok(Content::Missing) };
     let parent = full.parent().unwrap_or(folder).canonicalize()?;
     if path.is_empty() || !is_inside || !parent.starts_with(folder.canonicalize()?) {
         return Err(AppError::Invalid(format!("{path} is not in the agent's folder")));
     }
+    Ok(full)
+}
+
+/// A file as it is on the disk, and which state that is if it can be edited here.
+fn current(folder: &Path, path: &str) -> AppResult<(Content, Option<String>)> {
+    let Ok(about) = folder.join(path).symlink_metadata() else { return Ok((Content::Missing, None)) };
+    let full = locate(folder, path)?;
     if about.is_symlink() {
         // As Git sees it. What it leads to can be anywhere.
-        return Ok(Content::Text { text: fs::read_link(&full)?.to_string_lossy().into_owned() });
+        return Ok((Content::Text { text: fs::read_link(&full)?.to_string_lossy().into_owned() }, None));
     }
     if about.is_dir() {
-        return Ok(Content::Submodule);
+        return Ok((Content::Submodule, None));
     }
     if about.len() > MAX_TEXT || !about.is_file() {
-        return Ok(Content::TooLarge);
+        return Ok((Content::TooLarge, None));
     }
-    Ok(content(String::from_utf8_lossy(&fs::read(&full)?).into_owned()))
+    let bytes = fs::read(&full)?;
+    let version = save::version(&bytes);
+    match String::from_utf8(bytes) {
+        Ok(text) => {
+            let content = content(text);
+            let can_edit = content != Content::Binary && !about.permissions().readonly();
+            Ok((content, can_edit.then_some(version)))
+        }
+        // It can be read, but saving it would replace what is not understood here.
+        Err(error) => Ok((content(String::from_utf8_lossy(error.as_bytes()).into_owned()), None)),
+    }
 }
 
 fn content(text: String) -> Content {
@@ -279,6 +309,26 @@ pub fn read_file(
 ) -> AppResult<Sides> {
     let (agent, folder) = agents::place(&db, &id)?;
     read(runtime.snapshots(), &agent, &folder, since, &path, old_path.as_deref())
+}
+
+/// Saves what the person made of a file, and tells which state of it that is. `version` is the one
+/// they have seen, or none if the file was gone. If it is another by now, nothing is written and
+/// nothing returned.
+#[tauri::command(async)]
+pub fn save_file(
+    db: State<'_, Db>,
+    id: String,
+    path: String,
+    text: String,
+    version: Option<String>,
+) -> AppResult<Option<String>> {
+    save::save(&agents::place(&db, &id)?.1, &path, &text, version.as_deref())
+}
+
+/// Only the window knows what is not saved, and quitting asks about it.
+#[tauri::command]
+pub fn note_unsaved(unsaved: State<'_, Unsaved>, count: usize) {
+    unsaved.0.store(count, Ordering::Relaxed);
 }
 
 #[tauri::command(async)]

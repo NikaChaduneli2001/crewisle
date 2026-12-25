@@ -19,6 +19,10 @@ export function Counts({ added, removed }: { added: number | null; removed: numb
   );
 }
 
+export const UnsavedDot = () => (
+  <span role="img" aria-label="Not saved" title="Not saved" className="size-[7px] shrink-0 rounded-full bg-ink" />
+);
+
 export const KINDS: Record<Change["kind"], { letter: string; label: string; tone: string }> = {
   added: { letter: "A", label: "New", tone: "text-added" },
   modified: { letter: "M", label: "Changed", tone: "text-modified" },

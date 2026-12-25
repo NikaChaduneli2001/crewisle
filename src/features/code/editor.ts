@@ -1,10 +1,19 @@
-import { HighlightStyle, LanguageDescription, syntaxHighlighting } from "@codemirror/language";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import {
+  HighlightStyle,
+  LanguageDescription,
+  bracketMatching,
+  indentOnInput,
+  indentUnit,
+  syntaxHighlighting,
+} from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { Chunk } from "@codemirror/merge";
 import { search, searchKeymap } from "@codemirror/search";
-import { EditorState, Text, type Extension } from "@codemirror/state";
+import { Annotation, EditorState, Text, Transaction, type Extension } from "@codemirror/state";
 import { EditorView, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
+import { BY_LINES, compare } from "./compare";
 
 const COLORS = HighlightStyle.define([
   { tag: [tags.keyword, tags.operatorKeyword, tags.modifier, tags.tagName, tags.self], color: "#8fb0ff" },
@@ -78,11 +87,7 @@ const THEME = EditorView.theme(
   { dark: true },
 );
 
-/** For code that is only read. */
-export const READER: Extension = [
-  EditorState.readOnly.of(true),
-  EditorView.editable.of(false),
-  EditorView.contentAttributes.of({ tabindex: "0" }), // To search in it, and scroll with the keys.
+const CODE: Extension = [
   // Shows characters that make code look like something else than what it does.
   highlightSpecialChars(),
   lineNumbers(),
@@ -91,6 +96,43 @@ export const READER: Extension = [
   syntaxHighlighting(COLORS),
   THEME,
 ];
+
+/** For code that is only read. */
+export const READER: Extension = [
+  CODE,
+  EditorState.readOnly.of(true),
+  EditorView.editable.of(false),
+  EditorView.contentAttributes.of({ tabindex: "0" }), // To search in it, and scroll with the keys.
+];
+
+/** One step of indentation as it is in this code, for new lines to go on with. */
+export function indentOf(text: string) {
+  const steps = text.match(/^(?:\t|(?: {2}| {4}| {8})(?=[^\s*]))/gm) ?? [];
+  return steps.reduce((least, step) => (step.length < least.length ? step : least), steps[0] ?? "  ");
+}
+
+const fromOutside = Annotation.define<boolean>();
+
+/** For code that can be changed too. `onEdit` is told what it says then. */
+export const writer = (text: string, onEdit: (text: string) => void): Extension => [
+  CODE,
+  history(),
+  indentUnit.of(indentOf(text)),
+  indentOnInput(),
+  bracketMatching(),
+  keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+  EditorView.updateListener.of(({ docChanged, state, transactions }) => {
+    if (docChanged && !transactions.some((it) => it.annotation(fromOutside))) onEdit(state.doc.toString());
+  }),
+];
+
+/** Shows another text. Undoing leaves it alone, since nobody typed it. */
+export function replace(view: EditorView, text: string) {
+  const old = view.state.doc.toString();
+  if (old === text) return;
+  const annotations = [fromOutside.of(true), Transaction.addToHistory.of(false)];
+  view.dispatch({ changes: difference(old, text), annotations });
+}
 
 /** The colors for a kind of file, by its name. A file of an unknown kind has none. */
 export async function languageOf(path: string): Promise<Extension> {
@@ -105,14 +147,12 @@ export async function languageOf(path: string): Promise<Extension> {
 export const unified = (text: string) => text.replace(/\r\n?/g, "\n");
 
 /** What has to be replaced to get from one text to another, so that the rest stays in its place. */
-export function difference(before: string, after: string) {
-  const most = Math.min(before.length, after.length);
-  let from = 0;
-  while (from < most && before[from] === after[from]) from++;
-  let same = 0;
-  while (same < most - from && before[before.length - 1 - same] === after[after.length - 1 - same]) same++;
-  return { from, to: before.length - same, insert: after.slice(from, after.length - same) };
-}
+export const difference = (before: string, after: string) =>
+  compare(before, after).map(({ fromA, toA, fromB, toB }) => ({
+    from: fromA,
+    to: toA,
+    insert: after.slice(fromB, toB),
+  }));
 
 /** Lines that changed, counted from 1. For deleted ones, the line that is now in their place. */
 export interface Mark {
@@ -123,7 +163,7 @@ export interface Mark {
 
 export function findMarks(before: string, after: string): Mark[] {
   const [a, b] = [Text.of(before.split("\n")), Text.of(after.split("\n"))];
-  return Chunk.build(a, b, { scanLimit: 500 }).map(({ fromA, toA, fromB, toB, endB }) => {
+  return Chunk.build(a, b, BY_LINES).map(({ fromA, toA, fromB, toB, endB }) => {
     const from = b.lineAt(Math.min(fromB, b.length)).number;
     if (fromB === toB) return { kind: "deleted", from, to: from };
     return { kind: fromA === toA ? "added" : "modified", from, to: b.lineAt(endB).number };

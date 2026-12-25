@@ -2,11 +2,13 @@ import { Columns2, Rows2, SquareTerminal } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Choice, Segments } from "../../components/Controls";
 import { Notice } from "../../components/Notice";
+import { useCommand } from "../../hooks/useCommand";
+import { useUnsaved } from "../../store/edits";
 import { showShell, useShellShown } from "../../store/shells";
 import type { Agent, Since } from "../../types";
 import { ChangesPane } from "./ChangesPane";
 import { CodePane } from "./CodePane";
-import { Counts } from "./Counts";
+import { Counts, UnsavedDot } from "./Counts";
 import { ShellPanel } from "./ShellPanel";
 import type { ChangesState } from "./useChanges";
 
@@ -30,6 +32,7 @@ export function Workspace({ agent, tab, onTab, changes, children }: Props) {
   const [chosen, setChosen] = useState<string>();
   const [layout, setLayout] = useState<Layout>(() => (localStorage.getItem(LAYOUT) === "unified" ? "unified" : "split"));
   const hasShell = useShellShown(agent.id);
+  const hasUnsaved = useUnsaved(agent.id).length > 0;
   const isTalking = tab === "conversation";
   const isShellShown = hasShell && !isTalking;
   const { known, since, lacksStart } = changes;
@@ -49,15 +52,7 @@ export function Workspace({ agent, tab, onTab, changes, children }: Props) {
   }, [agent.id, isShellShown, isTalking, onTab]);
   const hideShell = useCallback(() => showShell(agent.id, false), [agent.id]);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "j" || !event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
-      event.preventDefault();
-      toggleShell();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [toggleShell]);
+  useCommand("j", toggleShell);
 
   const open = (tab: Tab) => (path: string) => {
     setChosen(path);
@@ -83,7 +78,7 @@ export function Workspace({ agent, tab, onTab, changes, children }: Props) {
                 </>
               ),
             },
-            { value: "code", label: "Code" },
+            { value: "code", label: <>Code {hasUnsaved && <UnsavedDot />}</> },
           ]}
         />
         <span className="flex-1" />

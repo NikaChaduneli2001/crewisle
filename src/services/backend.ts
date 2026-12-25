@@ -111,6 +111,14 @@ export const listChanges = (id: string, since: Since) => invoke<Changes>("list_c
 export const listFiles = (id: string) => invoke<Files>("list_files", { id });
 export const readFile = (id: string, since: Since, path: string, oldPath: string | null = null) =>
   invoke<Sides>("read_file", { id, since, path, oldPath });
+/**
+ * Saves a file, and tells which state of it that is. `version` is the one that was seen, or null if
+ * the file was gone. If it is another by now, nothing is written and the answer is null.
+ */
+export const saveFile = (id: string, path: string, text: string, version: string | null) =>
+  invoke<string | null>("save_file", { id, path, text, version });
+/** How many files have changes that are not saved, for quitting to ask about. */
+export const noteUnsaved = (count: number) => invoke<void>("note_unsaved", { count });
 export const getAgentGit = (id: string) => invoke<GitStatus>("get_agent_git", { id });
 
 /** The person's own shell in an agent's folder, which is started if there is none. */

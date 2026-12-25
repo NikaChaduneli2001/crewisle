@@ -9,7 +9,8 @@ import { MemoryPage } from "./features/memory/MemoryPage";
 import { ProjectsPage } from "./features/projects/ProjectsPage";
 import { ActivityPage } from "./pages/Activity";
 import { SettingsPage } from "./pages/Settings";
-import { errorMessage, getSettings } from "./services/backend";
+import { errorMessage, getSettings, noteUnsaved } from "./services/backend";
+import { useUnsavedCount } from "./store/edits";
 import { lastOpenedPage, pageForShortcut, useNavigation, type Page } from "./store/navigation";
 
 const VIEWS: Record<Page, () => React.JSX.Element> = {
@@ -49,6 +50,9 @@ export function App() {
     const opened = listen<string>("agents:open", ({ payload }) => openAgent(payload));
     return () => void opened.then((unlisten) => unlisten());
   }, [openAgent]);
+
+  const unsaved = useUnsavedCount();
+  useEffect(() => void noteUnsaved(unsaved).catch((cause) => setError(errorMessage(cause))), [unsaved]);
 
   const View = VIEWS[page];
   return (

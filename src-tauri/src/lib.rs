@@ -36,6 +36,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 use accounts::SignIns;
 use agents::Runtime;
+use changes::Unsaved;
 use database::Database;
 use shell::Shells;
 
@@ -127,6 +128,7 @@ pub fn run() {
         .manage(data_dir)
         .manage(SignIns::default())
         .manage(Shells::default())
+        .manage(Unsaved::default())
         .menu(menu)
         // macOS may end the process that draws the window, such as when memory runs out. The
         // agents don't live there, so the window only has to be drawn again.
@@ -201,7 +203,9 @@ pub fn run() {
             changes::get_agent_git,
             changes::list_changes,
             changes::list_files,
+            changes::note_unsaved,
             changes::read_file,
+            changes::save_file,
             environment::get_environment,
             memory::add_memory,
             memory::delete_memory,
@@ -299,7 +303,8 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 fn quit(app: &AppHandle) {
-    let Some(warning) = warning(app.state::<Runtime>().connected_count(), app.state::<Shells>().busy_count()) else {
+    let running = (app.state::<Runtime>().connected_count(), app.state::<Shells>().busy_count());
+    let Some(warning) = warning(running.0, running.1, app.state::<Unsaved>().count()) else {
         return app.exit(0);
     };
     let handle = app.clone();
@@ -314,10 +319,10 @@ fn quit(app: &AppHandle) {
         });
 }
 
-/// What quitting would stop, if anything.
-fn warning(agents: usize, commands: usize) -> Option<String> {
+/// What quitting would stop or lose, if anything.
+fn warning(agents: usize, commands: usize, unsaved: usize) -> Option<String> {
     let are = |count: usize, what: &str| if count == 1 { format!("1 {what} is") } else { format!("{count} {what}s are") };
-    match (agents, commands) {
+    let stopped = match (agents, commands) {
         (0, 0) => None,
         (0, _) => Some(format!("{} still running in a terminal and will be stopped.", are(commands, "command"))),
         (_, 0) => Some(format!(
@@ -328,7 +333,14 @@ fn warning(agents: usize, commands: usize) -> Option<String> {
             "{} still running and will be stopped, along with what runs in a terminal. You can resume the conversation later.",
             are(agents, "agent")
         )),
-    }
+    };
+    let lost = match unsaved {
+        0 => None,
+        1 => Some("What you changed in 1 file is not saved and will be lost.".into()),
+        _ => Some(format!("What you changed in {unsaved} files is not saved and will be lost.")),
+    };
+    let parts: Vec<String> = [lost, stopped].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 /// Closing the window keeps the app and its agents running; Cmd+Q quits. A full
@@ -367,11 +379,14 @@ mod tests {
     use super::{warning, DataDir};
 
     #[test]
-    fn quitting_asks_only_when_something_would_be_stopped() {
-        assert_eq!(warning(0, 0), None);
-        assert!(warning(1, 0).unwrap().starts_with("1 agent is still running and"));
-        assert!(warning(0, 2).unwrap().starts_with("2 commands are still running in a terminal"));
-        assert!(warning(3, 1).unwrap().contains("along with"));
+    fn quitting_asks_only_when_something_would_be_stopped_or_lost() {
+        assert_eq!(warning(0, 0, 0), None);
+        assert!(warning(1, 0, 0).unwrap().starts_with("1 agent is still running and"));
+        assert!(warning(0, 2, 0).unwrap().starts_with("2 commands are still running in a terminal"));
+        assert!(warning(3, 1, 0).unwrap().contains("along with"));
+        assert_eq!(warning(0, 0, 1).unwrap(), "What you changed in 1 file is not saved and will be lost.");
+        let both = warning(1, 0, 2).unwrap();
+        assert!(both.starts_with("What you changed in 2 files") && both.contains("1 agent is"));
     }
 
     #[test]

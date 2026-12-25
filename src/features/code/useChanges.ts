@@ -27,6 +27,8 @@ export function useChanges(agentId: string) {
   const known = data?.changes.state === "known" ? data.changes : undefined;
   return {
     known,
+    /** Another one after each look at the folder, whatever that found. */
+    look: data,
     isRepository: data?.changes.state !== "not_repository",
     /** Crewisle did not see the task begin, so it can't tell what came before it. */
     lacksStart: data?.asked === "task" && known !== undefined && known.since !== "task",

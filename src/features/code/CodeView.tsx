@@ -1,7 +1,7 @@
 import { Compartment } from "@codemirror/state";
 import { EditorView, GutterMarker, gutter } from "@codemirror/view";
-import { useEffect, useMemo, useRef } from "react";
-import { READER, difference, findMarks, languageOf, unified, type Mark } from "./editor";
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { READER, findMarks, languageOf, replace, writer, type Mark } from "./editor";
 
 class LineMark extends GutterMarker {
   constructor(readonly kind: Mark["kind"]) {
@@ -28,26 +28,30 @@ interface Props {
   text: string;
   /** What it is compared with to mark the lines that changed. Without it none are marked. */
   before?: string;
+  /** Told what the file says after each key. Without it the file can only be read. */
+  onEdit?: (text: string) => void;
 }
 
-/** A whole file. Give it the file as its key: only the text may change while it is shown. */
-export function CodeView({ path, text, before }: Props) {
+/** A whole file. Give it the file, and whether it can be edited, as its key: only the texts may change while it is shown. */
+export function CodeView({ path, text, before, onEdit }: Props) {
   const place = useRef<HTMLDivElement>(null);
   const editor = useRef<{ view: EditorView; beside: Compartment }>(null);
-  const code = unified(text);
-  const marks = useMemo(() => (before === undefined ? [] : findMarks(unified(before), code)), [before, code]);
-  const lines = useMemo(() => code.split("\n").length, [code]);
-  const latest = useRef({ code, marks });
-  latest.current = { code, marks };
+  // In a long file the marks may come a moment after what is typed.
+  const seen = useDeferredValue(text);
+  const marks = useMemo(() => (before === undefined ? [] : findMarks(before, seen)), [before, seen]);
+  const lines = useMemo(() => seen.split("\n").length, [seen]);
+  const latest = useRef({ text, marks, onEdit });
+  latest.current = { text, marks, onEdit };
 
   useEffect(() => {
     let closed = false;
     void languageOf(path).then((language) => {
       if (closed || !place.current) return;
-      const { code, marks } = latest.current;
+      const { text, marks, onEdit } = latest.current;
       const beside = new Compartment();
-      const extensions = [READER, beside.of(marksBeside(marks)), language];
-      const view = new EditorView({ parent: place.current, doc: code, extensions });
+      const mode = onEdit ? writer(text, (text) => latest.current.onEdit?.(text)) : READER;
+      const extensions = [mode, beside.of(marksBeside(marks)), language];
+      const view = new EditorView({ parent: place.current, doc: text, extensions });
       editor.current = { view, beside };
       if (marks[0]) {
         const start = view.state.doc.line(marks[0].from).from;
@@ -61,14 +65,16 @@ export function CodeView({ path, text, before }: Props) {
     };
   }, [path]);
 
+  // Before the next key, or that would be lost.
+  useLayoutEffect(() => {
+    if (editor.current) replace(editor.current.view, text);
+  }, [text]);
+
   useEffect(() => {
     if (!editor.current) return;
     const { view, beside } = editor.current;
-    view.dispatch({
-      changes: difference(view.state.doc.toString(), code),
-      effects: beside.reconfigure(marksBeside(marks)),
-    });
-  }, [code, marks]);
+    view.dispatch({ effects: beside.reconfigure(marksBeside(marks)) });
+  }, [marks]);
 
   return (
     <div className="relative h-full">

@@ -4,23 +4,31 @@ Crewisle is a Mac app that runs several Claude Code and Codex agents at once. Ea
 
 **Contents:** [What it does](#what-it-does) · [Requirements](#requirements) · [Install](#install) · [First start](#first-start) · [Update](#update) · [Uninstall](#uninstall) · [Troubleshooting](#troubleshooting) · [How it works](#how-it-works) · [Develop](#develop)
 
-<p><img src="docs/task.png" alt="The page of an agent: its terminal, and below it the island where its next task is written" width="100%"></p>
+<p><img src="docs/task.png" alt="The page of an agent: its conversation, with its changes and the code beside it, and below it the island where its next task is written" width="100%"></p>
 
 ## What it does
 
 - **Several accounts side by side.** Add as many Claude and ChatGPT accounts as you have. Each keeps its own sign-in, and you see how much of its limits is used.
 - **Real terminals.** Every agent is the real `claude` or `codex` on your Mac. You can type into its terminal at any time.
 - **Tasks with everything they need.** Write what should be done, choose the model and the effort, and add pictures or files.
-- **See what changed.** Beside the conversation you see each file an agent changed, line by line, and all of the code. A small terminal below it is yours, to push or to try something.
+- **See what changed, and change it.** Beside the conversation you see each file an agent changed, line by line, and all of the code, which you can edit too. A small terminal below it is yours, to push or to try something.
 - **Few questions.** By default an agent asks only before something destructive, such as deleting work that Git does not have. You answer in the app, on the island or, for Claude Code, in the terminal.
 - **One memory.** What agents learn about your projects, and what you tell them about yourself, is kept on your Mac and shared by agents of all accounts.
 - **Work apart if you want.** An agent works in the project folder, or in a Git worktree of its own.
+
+What an agent changed, with your own terminal below it:
+
+<p><img src="docs/changes.png" alt="The changes of an agent: the files it changed, one of them before and after, and a terminal in which git push is being typed" width="100%"></p>
 
 The island stays at the top of the screen over every app. Point at it to see all agents, and answer a request right there:
 
 <p><img src="docs/island.png" alt="The island at the top of the screen, once with a list of three agents and once with a request to delete a folder" width="100%"></p>
 
 <table>
+<tr>
+<td width="50%"><img src="docs/code.png" alt="A file in the code, with the lines that changed marked and an edit that is not saved yet"><br>The code, which you can change too</td>
+<td width="50%"><img src="docs/compare.png" alt="A file as the agent left it beside your own version, with a choice to save or discard yours"><br>When an agent changed the same lines, you choose</td>
+</tr>
 <tr>
 <td width="50%"><img src="docs/agents.png" alt="The list of agents with a request above it"><br>All agents, with open requests first</td>
 <td width="50%"><img src="docs/request.png" alt="An agent that asks before it deletes a folder"><br>A request, on the page of its agent</td>
@@ -154,7 +162,7 @@ To give an agent its next task, open it and write in the island below its termin
 > - By default Codex agents run in Codex's sandbox, which lets them write only in the project folder. To go beyond it they ask Codex's own reviewer, which is a model and not you.
 > - In a folder it does not know yet, either tool first asks in the terminal whether you trust it.
 
-**Changes** and **Code**, above the terminal, show what the agent did. **Terminal** beside them opens your own shell in the agent's folder, for example for `git push`.
+**Changes** and **Code**, above the terminal, show what the agent did. You can change the code there too, and Cmd+S saves it. **Terminal** beside them opens your own shell in the agent's folder, for example for `git push`.
 
 Closing the window leaves Crewisle and its agents running. Cmd+Q quits and stops them, and **Resume** continues an agent later.
 
@@ -164,7 +172,8 @@ Closing the window leaves Crewisle and its agents running. Cmd+Q quits and stops
 | Cmd+1 to Cmd+6 | Agents, Projects, Accounts, Memory, Activity, Settings |
 | Cmd+, | Settings |
 | Cmd+J | On the page of an agent: open or hide your own terminal |
-| Cmd+F | In code you have clicked into: search |
+| Cmd+F | In code you have clicked into: search and replace |
+| Cmd+S | Save the file you changed |
 
 ## Update
 
@@ -259,7 +268,10 @@ By default an agent asks only before it destroys something that can't be brought
 - **Since this task** compares the folder with how it was when you gave the agent its task, so what it has already committed counts too, and so does what a command changed. A word to an agent that is still working belongs to the same task. **Not committed** compares with the last commit, and **Whole branch**, in a worktree, with where the branch began.
 - For that, `changes/snapshots.rs` takes the folder into a Git tree when a task begins. The tree and the files in it are in `~/.crewisle/snapshots/<agent id>/`, and nothing is added to your repository. They are replaced with the next task and deleted with the agent. Files that Git ignores are left out, and so are new ones over 20 MB.
 - It shows what changed in the folder, and not by whom. When two agents work in the same folder, or you do too, each one's page shows the changes of all. In a worktree an agent is alone.
-- Code is only shown and can't be edited there. A project without Git has its code, but no changes. The colors come from CodeMirror.
+- Code can be changed under **Code** and in the changes, there on the side that is new. Nothing is written before you save with Cmd+S, so an agent never reads half a thought. A dot marks what is not saved. It stays while you look at something else, and quitting asks about it.
+- An agent may be at the same file. What it changes elsewhere in the file is joined with yours as you go. If it changed the same lines, or ones right beside them, you compare the two and choose. A file is never written over unless it is still as you last saw it (`changes/save.rs`).
+- Saving keeps the file's line ends and permissions. Links, protected files and text that is not in UTF-8 can only be read. What you save counts among the changes like everything else in the folder.
+- A project without Git has its code, but no changes. The editor is CodeMirror.
 - The terminal is your login shell and no agent: Crewisle does not watch what you do in it, and it has your own sign-ins and not those of an account. Each agent's folder has one. Hiding it leaves it running, and `exit`, the trash can, removing the agent or quitting end it.
 - It opens beside the changes and the code and not below the conversation, because Claude Code would print its last lines again each time the size of its own terminal changes.
 
@@ -324,7 +336,7 @@ Claude Code connects to MCP servers in the background, so the tools can be missi
 - **Crewisle ends unexpectedly.** Its agents end with it. At the next start, any that is left over is ended, open requests expire, and each agent shows as stopped with its conversation ready to resume. Nothing is resumed by itself, since that could repeat something.
 - **The connection to Claude or ChatGPT is lost**, or their servers fail. The tool first tries again by itself. After it gives up, Crewisle tells the agent every 10 seconds to go on in the same conversation, at most 20 times, and to look at what is already done before it does anything. Typing in its terminal, Esc or Stop ends that. Limits that are used up, a missing sign-in and the like are not tried again, because waiting a few seconds doesn't help there.
 - **An agent ends.** The others are not affected, and what it printed can still be read.
-- **Quitting** stops all agents first, and what runs in your own terminals. It asks before that if there is any.
+- **Quitting** stops all agents first, and what runs in your own terminals. It asks before that if there is any, or code you changed and did not save.
 - While agents run, macOS is asked not to slow Crewisle down in the background, because they wait for its answers. The Mac may still go to sleep.
 - The activity feed forgets what is older than 90 days, or as long as Settings say. Approval history, tasks and memory stay.
 
@@ -334,7 +346,7 @@ With eight Claude agents at work at once, Crewisle and its window took about hal
 
 - Claude Code and Codex do every sign-in and store their own credentials in the Keychain, one entry per account's folder. Codex would use a plain file, so Crewisle tells it to use the Keychain, with every command. Crewisle never reads, copies or stores credentials.
 - Every `claude` and `codex` process of an account goes through `src-tauri/src/cli/`, which drops what that tool would inherit from your shell: `ANTHROPIC_*` and `CLAUDE*`, or `OPENAI_*` and `CODEX_*`. One stray `ANTHROPIC_API_KEY` would otherwise replace the account's own sign-in.
-- Crewisle itself changes no project files. For an agent that works apart it adds a worktree and a `crewisle/…` branch to the repository. It never merges, never deletes a branch, and never deletes a worktree with uncommitted changes.
+- Crewisle itself changes no project files, except the one you edit and save. For an agent that works apart it adds a worktree and a `crewisle/…` branch to the repository. It never merges, never deletes a branch, and never deletes a worktree with uncommitted changes.
 - Agents work in the project folder unless a worktree is chosen.
 - Nothing is started or repeated by itself, except that a running agent goes on after a lost connection. Resuming opens the conversation and waits.
 - Text is cleaned of anything that looks like a secret (`redact.rs`) before it is stored.

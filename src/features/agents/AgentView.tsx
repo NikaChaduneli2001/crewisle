@@ -23,6 +23,7 @@ import {
   typeFiles,
 } from "../../services/backend";
 import { setDraft, useDraft } from "../../store/drafts";
+import { forgetEdits, useUnsaved } from "../../store/edits";
 import { showShell } from "../../store/shells";
 import type { Agent } from "../../types";
 import { LimitRing, LimitText } from "../accounts/Limits";
@@ -57,11 +58,14 @@ export function AgentView({ agent, onClose }: { agent: Agent; onClose: () => voi
   // What was there before the first task is not the agent's doing.
   const done = changes.lacksStart ? undefined : changes.known;
 
+  const unsaved = useUnsaved(agent.id).length > 0;
+
   const remove = async () => {
+    const lost = unsaved ? " What you changed in its code and did not save is lost." : "";
     const confirmed = await confirm(
       agent.worktreePath
-        ? `Its history goes too. Its worktree is deleted if everything in it is committed, along with files Git ignores there. The branch ${agent.branch} stays.`
-        : "Its history goes too. The project's files are not touched.",
+        ? `Its history goes too. Its worktree is deleted if everything in it is committed, along with files Git ignores there. The branch ${agent.branch} stays.${lost}`
+        : `Its history goes too. The project's files are not touched.${lost}`,
       { title: `Remove ${agent.name}?`, kind: "warning", okLabel: "Remove" },
     );
     if (!confirmed) return;
@@ -79,6 +83,7 @@ export function AgentView({ agent, onClose }: { agent: Agent; onClose: () => voi
       }
       setDraft(agent.id, "");
       showShell(agent.id, false);
+      forgetEdits(agent.id);
       onClose();
     });
   };

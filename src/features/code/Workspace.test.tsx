@@ -6,6 +6,8 @@ import { useNavigation } from "../../store/navigation";
 import { agent, backend, change, changes, useBackend } from "../../test/backend";
 import { AgentsPage } from "../agents/AgentsPage";
 
+type Edit = (text: string) => void;
+
 // These draw with sizes, which only a real browser has.
 vi.mock("../terminal/TerminalView", () => ({ TerminalView: () => <input aria-label="Conversation in the terminal" /> }));
 vi.mock("../terminal/ShellView", () => ({
@@ -16,13 +18,19 @@ vi.mock("../terminal/ShellView", () => ({
   ),
 }));
 vi.mock("./DiffView", () => ({
-  DiffView: ({ path, split, before, after }: { path: string; split: boolean; before: string; after: string }) => (
-    <p>{`${path}: ${before} → ${after}, ${split ? "split" : "unified"}`}</p>
+  DiffView: ({ path, split, before, after, onEdit }: { path: string; split: boolean; before: string; after: string; onEdit?: Edit }) => (
+    <>
+      <p>{`${path}: ${before} → ${after}, ${split ? "split" : "unified"}`}</p>
+      {onEdit && <textarea aria-label="Code" value={after} onChange={(event) => onEdit(event.target.value)} />}
+    </>
   ),
 }));
 vi.mock("./CodeView", () => ({
-  CodeView: ({ path, text, before }: { path: string; text: string; before?: string }) => (
-    <p>{`${path}: ${text}, ${before === undefined ? "unmarked" : "marked"}`}</p>
+  CodeView: ({ path, text, before, onEdit }: { path: string; text: string; before?: string; onEdit?: Edit }) => (
+    <>
+      <p>{`${path}: ${text}, ${before === undefined ? "unmarked" : "marked"}`}</p>
+      {onEdit && <textarea aria-label="Code" value={text} onChange={(event) => onEdit(event.target.value)} />}
+    </>
   ),
 }));
 
@@ -94,7 +102,7 @@ test("a worktree can be compared with where its branch began", async () => {
 
 test("without Git the code can still be read", async () => {
   backend.changes = { state: "not_repository" };
-  backend.sides = { before: { kind: "text", text: "same" }, after: { kind: "text", text: "same" } };
+  backend.sides = { before: { kind: "text", text: "same" }, after: { kind: "text", text: "same" }, version: "1" };
   await openAgent();
   await press("Changes");
   await screen.findByText("This folder is no Git repository");
@@ -107,7 +115,7 @@ test("without Git the code can still be read", async () => {
 
 test("a file is found by its name, and a deleted one still shows how it was", async () => {
   backend.changes = changes(change("src/gone.ts", { kind: "deleted" }));
-  backend.sides = { before: { kind: "text", text: "was" }, after: { kind: "missing" } };
+  backend.sides = { before: { kind: "text", text: "was" }, after: { kind: "missing" }, version: null };
   await openAgent();
   await press("Code");
   await userEvent.type(await screen.findByLabelText("Find a file"), "GONE");
@@ -117,7 +125,7 @@ test("a file is found by its name, and a deleted one still shows how it was", as
 });
 
 test("what can't be shown says why", async () => {
-  backend.sides = { before: { kind: "missing" }, after: { kind: "binary" } };
+  backend.sides = { before: { kind: "missing" }, after: { kind: "binary" }, version: null };
   await openAgent();
   await press(/^Changes/);
   await screen.findByText(/This file is not text/);
@@ -150,4 +158,135 @@ test("a terminal opens beside the code, and stays with its agent", async () => {
   await screen.findByRole("region", { name: "Terminal" });
   await act(() => emit("shell:ended", "Tests"));
   await waitFor(() => expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull());
+});
+
+const code = () => screen.findByLabelText<HTMLTextAreaElement>("Code");
+const write = async (text: string) => fireEvent.change(await code(), { target: { value: text } });
+const says = async (text: string) => waitFor(async () => expect((await code()).value).toBe(text));
+const command = (key: string, code = "") => fireEvent.keyDown(window, { key, code, metaKey: true });
+const notSaved = () => screen.queryAllByLabelText("Not saved").length;
+
+/** Someone else, such as the agent, writes the file. */
+const writeElsewhere = async (text: string | null, version: string | null) => {
+  backend.sides = { ...backend.sides, after: text === null ? { kind: "missing" } : { kind: "text", text }, version };
+  await act(() => emit("activity:appended"));
+};
+
+async function openCode(text: string) {
+  backend.sides = { before: { kind: "text", text: "old" }, after: { kind: "text", text }, version: "1" };
+  await openAgent();
+  await press(/^Code/);
+  await press(/^a\.ts/);
+  await says(text);
+}
+
+test("code is changed and saved, and stays when something else is shown meanwhile", async () => {
+  await openCode("new");
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  await write("mine");
+  await button("Save");
+  await press(/^b\.ts/);
+  await press(/^Changes/);
+  await press(/a\.ts/);
+  await screen.findByText("src/a.ts: old → mine, split");
+  await write("mine too");
+  expect(asked("save_file")).toEqual([]);
+
+  // On a Georgian keyboard.
+  command("ს", "KeyS");
+  await waitFor(() => expect(notSaved()).toBe(0));
+  expect(asked("save_file")).toEqual([["save_file", { id: "Tests", path: "src/a.ts", text: "mine too", version: "1" }]]);
+  await says("mine too");
+  command("s");
+  expect(asked("save_file")).toHaveLength(1);
+});
+
+test("saving again does not wait for a new look at the file", async () => {
+  await openCode("new");
+  const stale = backend.sides;
+  let version = 1;
+  backend.overrides.read_file = () => stale;
+  backend.overrides.save_file = (asked) => (asked.version === `${version}` ? `${++version}` : null);
+  for (const text of ["first", "second", "third"]) {
+    await write(text);
+    command("s");
+    await waitFor(() => expect(notSaved()).toBe(0));
+    await says(text);
+  }
+  expect(version).toBe(4);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("what an agent changes elsewhere in the file is taken over", async () => {
+  await openCode("a\nb\nc\nd");
+  await write("mine\nb\nc\nd");
+  await writeElsewhere("a\nb\nc\ntheirs", "2");
+  await says("mine\nb\nc\ntheirs");
+  expect(screen.queryByRole("alert")).toBeNull();
+  await press("Save");
+  await waitFor(() => expect(notSaved()).toBe(0));
+  expect(asked("save_file")).toEqual([["save_file", { id: "Tests", path: "src/a.ts", text: "mine\nb\nc\ntheirs", version: "2" }]]);
+});
+
+test("the same lines are left to the person", async () => {
+  await openCode("a\nb");
+  await write("mine\nb");
+  await writeElsewhere("theirs\nb", "2");
+  await screen.findByText("Someone else changed the same lines meanwhile.");
+  await says("mine\nb");
+  command("s");
+  expect(asked("save_file")).toEqual([]);
+  await press("Compare");
+  await screen.findByText(/^src\/a\.ts: theirs b → mine b, split$/);
+  await press("Save mine");
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(asked("save_file")).toEqual([["save_file", { id: "Tests", path: "src/a.ts", text: "mine\nb", version: "2" }]]);
+
+  await write("more");
+  await writeElsewhere("theirs again", "9");
+  await press("Discard mine");
+  await says("theirs again");
+  expect(notSaved()).toBe(0);
+});
+
+test("a file that was deleted meanwhile can be saved again", async () => {
+  await openCode("a");
+  await write("mine");
+  await writeElsewhere(null, null);
+  await screen.findByText("This file was deleted while you were changing it.");
+  await press("Save mine");
+  await waitFor(() => expect(notSaved()).toBe(0));
+  expect(asked("save_file")).toEqual([["save_file", { id: "Tests", path: "src/a.ts", text: "mine", version: null }]]);
+});
+
+test("a change between the last look and saving is not written over", async () => {
+  await openCode("a\nb\nc");
+  await write("mine\nb\nc");
+  backend.sides = { ...backend.sides, after: { kind: "text", text: "a\nb\ntheirs" }, version: "2" };
+  await press("Save");
+  await screen.findByText(/yours was not saved/);
+  await says("mine\nb\ntheirs");
+  await press("Save");
+  await waitFor(() => expect(notSaved()).toBe(0));
+  expect(backend.sides.after).toEqual({ kind: "text", text: "mine\nb\ntheirs" });
+});
+
+test("what is not saved is only dropped when the person says so", async () => {
+  await openCode("new");
+  await write("mine");
+  backend.confirmed = false;
+  await press("Discard");
+  await says("mine");
+  backend.confirmed = true;
+  await press("Discard");
+  await says("new");
+  expect(notSaved()).toBe(0);
+});
+
+test("a file that can't be saved as it is can only be read", async () => {
+  backend.sides = { ...backend.sides, version: null };
+  await openAgent();
+  await press(/^Changes/);
+  await screen.findByText("Read only");
+  expect(screen.queryByLabelText("Code")).toBeNull();
 });

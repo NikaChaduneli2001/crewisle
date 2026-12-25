@@ -1,8 +1,9 @@
 import { MergeView, getOriginalDoc, originalDocChangeEffect, unifiedMergeView } from "@codemirror/merge";
 import { ChangeSet, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { useEffect, useRef } from "react";
-import { READER, difference, languageOf, unified } from "./editor";
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { BY_LINES } from "./compare";
+import { READER, difference, languageOf, replace, writer } from "./editor";
 
 interface Props {
   path: string;
@@ -10,6 +11,8 @@ interface Props {
   after: string;
   /** Both beside each other, and not one below the other. */
   split: boolean;
+  /** Told what the file says after each key. Without it the file can only be read. */
+  onEdit?: (after: string) => void;
 }
 
 interface Shown {
@@ -19,21 +22,16 @@ interface Shown {
 
 const settings = (before: string, after: string) => ({
   collapseUnchanged: { margin: 3, minSize: 4 },
-  diffConfig: { scanLimit: 500, timeout: 1000 },
+  diffConfig: BY_LINES,
   highlightChanges: !!before && !!after, // In a new file it would be each word.
 });
 
-function replace(view: EditorView, text: string) {
-  const old = view.state.doc.toString();
-  if (old !== text) view.dispatch({ changes: difference(old, text) });
-}
-
-function showSplit(parent: Element, before: string, after: string, extensions: Extension): Shown {
+function showSplit(parent: Element, before: string, after: string, mode: Extension, common: Extension): Shown {
   const merge = new MergeView({
     ...settings(before, after),
     parent,
-    a: { doc: before, extensions },
-    b: { doc: after, extensions },
+    a: { doc: before, extensions: [READER, common] },
+    b: { doc: after, extensions: [mode, common] },
   });
   return {
     update: (before, after) => {
@@ -44,9 +42,9 @@ function showSplit(parent: Element, before: string, after: string, extensions: E
   };
 }
 
-function showUnified(parent: Element, before: string, after: string, extensions: Extension): Shown {
+function showUnified(parent: Element, before: string, after: string, mode: Extension, common: Extension): Shown {
   const merge = unifiedMergeView({ ...settings(before, after), original: before, mergeControls: false });
-  const view = new EditorView({ parent, doc: after, extensions: [extensions, merge] });
+  const view = new EditorView({ parent, doc: after, extensions: [mode, common, merge] });
   return {
     update: (before, after) => {
       const old = getOriginalDoc(view.state).toString();
@@ -60,20 +58,21 @@ function showUnified(parent: Element, before: string, after: string, extensions:
   };
 }
 
-/** What changed in a file. Give it the file as its key: only the texts may change while it is shown. */
-export function DiffView({ path, before, after, split }: Props) {
+/** What changed in a file. Give it the file, and whether it can be edited, as its key: only the texts may change while it is shown. */
+export function DiffView({ path, before, after, split, onEdit }: Props) {
   const place = useRef<HTMLDivElement>(null);
   const shown = useRef<Shown>(null);
-  const texts = useRef({ before, after });
-  texts.current = { before: unified(before), after: unified(after) };
+  const latest = useRef({ before, after, onEdit });
+  latest.current = { before, after, onEdit };
 
   useEffect(() => {
     let closed = false;
     void languageOf(path).then((language) => {
       if (closed || !place.current) return;
       const show = split ? showSplit : showUnified;
-      const extensions = [READER, EditorView.lineWrapping, language];
-      shown.current = show(place.current, texts.current.before, texts.current.after, extensions);
+      const { before, after, onEdit } = latest.current;
+      const mode = onEdit ? writer(after, (after) => latest.current.onEdit?.(after)) : READER;
+      shown.current = show(place.current, before, after, mode, [EditorView.lineWrapping, language]);
     });
     return () => {
       closed = true;
@@ -82,7 +81,8 @@ export function DiffView({ path, before, after, split }: Props) {
     };
   }, [path, split]);
 
-  useEffect(() => shown.current?.update(texts.current.before, texts.current.after), [before, after]);
+  // Before the next key, or that would be lost.
+  useLayoutEffect(() => shown.current?.update(before, after), [before, after]);
 
   return (
     <div ref={place} aria-label={`Changes in ${path}`} role="region" className={`h-full ${split ? "overflow-y-auto" : ""}`} />

@@ -5,6 +5,7 @@ import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach } from "vitest";
 import { clearDrafts } from "../store/drafts";
+import { clearEdits } from "../store/edits";
 import { useNavigation, type Page } from "../store/navigation";
 import { hideShells } from "../store/shells";
 import type { Account, ActivityEvent, Agent, Approval, Attachment, Change, Changes, CodexModel, Decision, Files, GitStatus, Limit, MemoryEntry, NoticeAccess, Project, Settings, Sides } from "../types";
@@ -139,7 +140,9 @@ const initial = () => ({
   changes: changes(),
   files: { paths: [], more: false } as Files,
   /** One file, whichever is asked for. */
-  sides: { before: { kind: "text", text: "old" }, after: { kind: "text", text: "new" } } as Sides,
+  sides: { before: { kind: "text", text: "old" }, after: { kind: "text", text: "new" }, version: "1" } as Sides,
+  /** How many files the window says are not saved. */
+  unsaved: 0,
   /** What the native folder picker and confirmation dialog answer. */
   picked: null as string | string[] | null,
   confirmed: true,
@@ -166,6 +169,7 @@ const READS: Record<string, Handler> = {
   list_changes: () => backend.changes,
   list_files: () => backend.files,
   read_file: () => backend.sides,
+  note_unsaved: ({ count }) => void (backend.unsaved = count),
   list_memory: () => backend.memory.filter((entry) => entry.layer !== "session"),
   list_memory_sessions: ({ agentId }) => backend.memory.filter((it) => it.layer === "session" && it.agentId === agentId),
   search_memory: ({ text }) => backend.memory.filter((entry) => entry.title.includes(text)),
@@ -182,6 +186,11 @@ const READS: Record<string, Handler> = {
 };
 
 const WRITES: Record<string, Handler> = {
+  save_file: ({ text, version }) => {
+    if (version !== backend.sides.version) return null;
+    backend.sides = { ...backend.sides, after: { kind: "text", text }, version: `${version}+` };
+    return backend.sides.version;
+  },
   update_settings: ({ patch }) => {
     backend.settings = { ...backend.settings, ...patch };
     void emit("settings:changed");
@@ -214,6 +223,7 @@ export function useBackend() {
     useNavigation.getState().open("agents");
     clearDrafts();
     hideShells();
+    clearEdits();
     localStorage.clear();
     backend = initial();
     mockWindows("main");

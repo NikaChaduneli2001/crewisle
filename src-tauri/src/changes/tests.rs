@@ -175,7 +175,30 @@ fn nothing_outside_the_folder_is_read() {
     for path in ["../outside.txt", "way-out/outside.txt", "/etc/hosts", ""] {
         assert!(current(w.folder(), path).is_err(), "{path}");
     }
-    assert_eq!(current(w.folder(), "nope/nope.txt").unwrap(), Content::Missing);
+    assert_eq!(current(w.folder(), "nope/nope.txt").unwrap(), (Content::Missing, None));
+}
+
+#[test]
+fn only_what_would_be_saved_as_it_is_can_be_edited() {
+    let w = world(true);
+    w.write("latin.txt", b"caf\xe9\n");
+    w.write("picture.png", b"\x89PNG\0\0");
+    w.write("zero.txt", "a\0b");
+    w.write("locked.txt", "x\n");
+    fs::set_permissions(w.folder().join("locked.txt"), fs::Permissions::from_mode(0o444)).unwrap();
+    symlink("a.txt", w.folder().join("link")).unwrap();
+    let can_edit = |path| current(w.folder(), path).unwrap().1.is_some();
+    assert!(can_edit("a.txt"));
+    for path in ["latin.txt", "picture.png", "zero.txt", "locked.txt", "link"] {
+        assert!(!can_edit(path), "{path}");
+    }
+    assert_eq!(current(w.folder(), "latin.txt").unwrap().0, text("caf\u{fffd}\n"));
+
+    // What was saved is the state that is read next.
+    let seen = current(w.folder(), "a.txt").unwrap().1;
+    let saved = save::save(w.folder(), "a.txt", "mine\n", seen.as_deref()).unwrap();
+    assert!(saved.is_some());
+    assert_eq!(current(w.folder(), "a.txt").unwrap(), (text("mine\n"), saved));
 }
 
 #[test]
