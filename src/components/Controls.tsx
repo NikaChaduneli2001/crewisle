@@ -91,6 +91,34 @@ export function Choice<T extends string>(props: ChoiceProps<T>) {
   );
 }
 
+interface SegmentsProps<T extends string> {
+  label: string;
+  value: T;
+  options: { value: T; label: ReactNode }[];
+  onChange: (value: T) => void;
+}
+
+/** A few views of the same thing, of which one is shown. */
+export function Segments<T extends string>({ label, value, options, onChange }: SegmentsProps<T>) {
+  return (
+    <div role="group" aria-label={label} className="flex shrink-0 rounded-full bg-white/6 p-[3px]">
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          aria-pressed={option.value === value}
+          onClick={() => onChange(option.value)}
+          className={`flex h-[26px] items-center gap-2 rounded-full px-3.5 font-medium whitespace-nowrap ${
+            option.value === value ? "bg-white/14" : "text-muted hover:text-ink"
+          }`}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 interface CheckProps {
   label: string;
   checked: boolean;

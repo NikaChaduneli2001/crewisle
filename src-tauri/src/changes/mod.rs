@@ -1,0 +1,296 @@
+//! What an agent has changed in its folder, and the code there. It is only read: Crewisle itself
+//! changes no project files.
+
+mod snapshots;
+
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs,
+    path::{Component, Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+pub use snapshots::Snapshots;
+
+use crate::{
+    agents::{self, Agent, Runtime},
+    database::Db,
+    error::{AppError, AppResult},
+    projects::git,
+};
+
+/// More than this is no code that someone reads.
+const MAX_TEXT: u64 = 2 * 1024 * 1024;
+const MAX_CHANGES: usize = 1000;
+const MAX_FILES: usize = 20_000;
+/// Folders that hold what was installed or built, for projects where Git does not say so.
+const NOT_CODE: [&str; 4] = [".git", "node_modules", "target", ".venv"];
+
+/// Since when changes count.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Since {
+    /// The start of the agent's task, whether or not it has committed since.
+    Task,
+    Commit,
+    /// Where the agent's own branch began.
+    Branch,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum Changes {
+    Known {
+        /// Not always what was asked for: the start of a task is only known if Crewisle saw it.
+        since: Since,
+        /// The first of them, by path.
+        files: Vec<Change>,
+        count: usize,
+        added: u64,
+        removed: u64,
+    },
+    NotRepository,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Change {
+    path: String,
+    /// What a renamed file was called before.
+    old_path: Option<String>,
+    kind: Kind,
+    /// In lines. Absent for what is not text.
+    added: Option<u64>,
+    removed: Option<u64>,
+}
+
+/// One file before and after.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Sides {
+    before: Content,
+    after: Content,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Content {
+    Missing,
+    Text { text: String },
+    Binary,
+    TooLarge,
+    /// Another repository, of which Git only knows the commit.
+    Submodule,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Files {
+    paths: Vec<String>,
+    /// There are more than are listed.
+    more: bool,
+}
+
+fn is_no_repository(problem: &str) -> bool {
+    problem.contains("not a git repository")
+}
+
+/// The tree to compare with, and what it stands for.
+fn base(snapshots: &Snapshots, agent: &Agent, folder: &Path, since: Since) -> AppResult<(Since, String)> {
+    let tree = |of: &str| git::run(folder, &["rev-parse", "--verify", "--quiet", &format!("{of}^{{tree}}")]);
+    let known = match since {
+        Since::Task => snapshots.base(&agent.id),
+        Since::Branch if agent.worktree_path.is_some() => git::run(&agent.project_path, &["rev-parse", "HEAD"])
+            .and_then(|project| git::run(folder, &["merge-base", "HEAD", project.trim()]))
+            .and_then(|fork| tree(fork.trim()))
+            .ok(),
+        _ => None,
+    };
+    if let Some(tree) = known {
+        return Ok((since, tree.trim().to_owned()));
+    }
+    // Without a commit everything is new, compared with a tree that has nothing in it.
+    let last = tree("HEAD").or_else(|_| git::run(folder, &["hash-object", "-t", "tree", "--stdin"]));
+    Ok((Since::Commit, last.map_err(AppError::Tool)?.trim().to_owned()))
+}
+
+fn list(snapshots: &Snapshots, agent: &Agent, folder: &Path, since: Since) -> AppResult<Changes> {
+    let now = match snapshots.now(&agent.id, folder) {
+        Ok(now) => now,
+        Err(problem) if is_no_repository(&problem) => return Ok(Changes::NotRepository),
+        Err(problem) => return Err(AppError::Tool(format!("The changes could not be read: {problem}"))),
+    };
+    let (since, before) = base(snapshots, agent, folder, since)?;
+    let mut compare = snapshots.git(&agent.id, folder).map_err(AppError::Tool)?;
+    compare.args(["diff-tree", "-r", "-z", "-M", "--raw", "--numstat", "--relative", "--no-ext-diff", &before, &now]);
+    let mut files = parse(&git::run_command(compare, None).map_err(AppError::Tool)?);
+    let sum = |lines: fn(&Change) -> Option<u64>| files.iter().filter_map(lines).sum();
+    let (count, added, removed) = (files.len(), sum(|file| file.added), sum(|file| file.removed));
+    files.truncate(MAX_CHANGES);
+    Ok(Changes::Known { since, files, count, added, removed })
+}
+
+/// Reads the list of files, and the list with their lines that comes after it.
+fn parse(output: &str) -> Vec<Change> {
+    let mut parts = output.split('\0');
+    let mut files = Vec::new();
+    let mut lines = HashMap::new();
+    while let Some(part) = parts.next() {
+        if let Some(about) = part.strip_prefix(':') {
+            let kind = match about.rsplit(' ').next().and_then(|status| status.chars().next()) {
+                Some('A') => Kind::Added,
+                Some('D') => Kind::Deleted,
+                Some('R') => Kind::Renamed,
+                _ => Kind::Modified,
+            };
+            let old_path = if kind == Kind::Renamed { parts.next().map(str::to_owned) } else { None };
+            let Some(path) = parts.next() else { break };
+            files.push(Change { path: path.to_owned(), old_path, kind, added: None, removed: None });
+        } else if let [added, removed, path] = part.splitn(3, '\t').collect::<Vec<_>>()[..] {
+            // A renamed file has both of its names after that.
+            let path = if path.is_empty() { parts.nth(1).unwrap_or_default() } else { path };
+            lines.insert(path, (added.parse().ok(), removed.parse().ok()));
+        }
+    }
+    for file in &mut files {
+        (file.added, file.removed) = lines.get(file.path.as_str()).copied().unwrap_or_default();
+    }
+    files
+}
+
+fn read(
+    snapshots: &Snapshots,
+    agent: &Agent,
+    folder: &Path,
+    since: Since,
+    path: &str,
+    old_path: Option<&str>,
+) -> AppResult<Sides> {
+    let after = current(folder, path)?;
+    match git::run(folder, &["rev-parse", "--git-dir"]) {
+        // There is nothing to compare with, so nothing counts as changed.
+        Err(problem) if is_no_repository(&problem) => return Ok(Sides { before: after.clone(), after }),
+        result => result.map_err(AppError::Tool)?,
+    };
+    let (_, tree) = base(snapshots, agent, folder, since)?;
+    let before = former(snapshots, agent, folder, &tree, old_path.unwrap_or(path)).map_err(AppError::Tool)?;
+    Ok(Sides { before, after })
+}
+
+/// A file as it was in `tree`.
+fn former(snapshots: &Snapshots, agent: &Agent, folder: &Path, tree: &str, path: &str) -> Result<Content, String> {
+    let git = |arguments: &[&str]| {
+        let mut command = snapshots.git(&agent.id, folder)?;
+        command.args(arguments);
+        git::run_command(command, None)
+    };
+    let entry = git(&["ls-tree", "-l", "-z", tree, "--", path])?;
+    let about: Vec<_> = entry.split('\t').next().unwrap_or_default().split_whitespace().collect();
+    match about[..] {
+        [_, "blob", id, size] if size.parse().is_ok_and(|size: u64| size <= MAX_TEXT) => {
+            Ok(content(git(&["cat-file", "blob", id])?))
+        }
+        [_, "blob", ..] => Ok(Content::TooLarge),
+        [_, "commit", ..] => Ok(Content::Submodule),
+        _ => Ok(Content::Missing),
+    }
+}
+
+/// A file as it is on the disk.
+fn current(folder: &Path, path: &str) -> AppResult<Content> {
+    let is_inside = Path::new(path).components().all(|part| matches!(part, Component::Normal(_)));
+    let full = folder.join(path);
+    let Ok(about) = full.symlink_metadata().map_err(drop) else { return Ok(Content::Missing) };
+    let parent = full.parent().unwrap_or(folder).canonicalize()?;
+    if path.is_empty() || !is_inside || !parent.starts_with(folder.canonicalize()?) {
+        return Err(AppError::Invalid(format!("{path} is not in the agent's folder")));
+    }
+    if about.is_symlink() {
+        // As Git sees it. What it leads to can be anywhere.
+        return Ok(Content::Text { text: fs::read_link(&full)?.to_string_lossy().into_owned() });
+    }
+    if about.is_dir() {
+        return Ok(Content::Submodule);
+    }
+    if about.len() > MAX_TEXT || !about.is_file() {
+        return Ok(Content::TooLarge);
+    }
+    Ok(content(String::from_utf8_lossy(&fs::read(&full)?).into_owned()))
+}
+
+fn content(text: String) -> Content {
+    if text.contains('\0') { Content::Binary } else { Content::Text { text } }
+}
+
+/// The project's files, without those that Git ignores.
+fn files(folder: &Path) -> AppResult<Files> {
+    let list = |arguments: &[&str]| git::run(folder, &[&["ls-files", "-z"], arguments].concat());
+    let mut paths: BTreeSet<String> = match list(&["--cached", "--others", "--exclude-standard"]) {
+        Ok(listed) => listed.split('\0').filter(|path| !path.is_empty() && !path.ends_with('/')).map(String::from).collect(),
+        Err(problem) if is_no_repository(&problem) => walk(folder),
+        Err(problem) => return Err(AppError::Tool(problem)),
+    };
+    for gone in list(&["--deleted"]).unwrap_or_default().split('\0') {
+        paths.remove(gone);
+    }
+    let more = paths.len() > MAX_FILES;
+    Ok(Files { paths: paths.into_iter().take(MAX_FILES).collect(), more })
+}
+
+fn walk(folder: &Path) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut open = vec![PathBuf::new()];
+    while let Some(inner) = open.pop().filter(|_| found.len() <= MAX_FILES) {
+        for entry in fs::read_dir(folder.join(&inner)).into_iter().flatten().flatten() {
+            let (name, path) = (entry.file_name(), inner.join(entry.file_name()));
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() && !NOT_CODE.iter().any(|skipped| name == *skipped) => open.push(path),
+                Ok(kind) if !kind.is_dir() => drop(found.insert(path.to_string_lossy().into_owned())),
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+#[tauri::command(async)]
+pub fn list_changes(db: State<'_, Db>, runtime: State<'_, Runtime>, id: String, since: Since) -> AppResult<Changes> {
+    let (agent, folder) = agents::place(&db, &id)?;
+    list(runtime.snapshots(), &agent, &folder, since)
+}
+
+#[tauri::command(async)]
+pub fn read_file(
+    db: State<'_, Db>,
+    runtime: State<'_, Runtime>,
+    id: String,
+    since: Since,
+    path: String,
+    old_path: Option<String>,
+) -> AppResult<Sides> {
+    let (agent, folder) = agents::place(&db, &id)?;
+    read(runtime.snapshots(), &agent, &folder, since, &path, old_path.as_deref())
+}
+
+#[tauri::command(async)]
+pub fn list_files(db: State<'_, Db>, id: String) -> AppResult<Files> {
+    files(&agents::place(&db, &id)?.1)
+}
+
+/// The state of the folder an agent works in, which can be a worktree with its own branch.
+#[tauri::command(async)]
+pub fn get_agent_git(db: State<'_, Db>, id: String) -> AppResult<git::GitStatus> {
+    Ok(git::status(&agents::place(&db, &id)?.1))
+}
+
+#[cfg(test)]
+mod tests;

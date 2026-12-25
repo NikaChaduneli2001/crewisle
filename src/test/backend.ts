@@ -6,7 +6,8 @@ import { act, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach } from "vitest";
 import { clearDrafts } from "../store/drafts";
 import { useNavigation, type Page } from "../store/navigation";
-import type { Account, ActivityEvent, Agent, Approval, Attachment, CodexModel, Decision, GitStatus, Limit, MemoryEntry, NoticeAccess, Project, Settings } from "../types";
+import { hideShells } from "../store/shells";
+import type { Account, ActivityEvent, Agent, Approval, Attachment, Change, Changes, CodexModel, Decision, Files, GitStatus, Limit, MemoryEntry, NoticeAccess, Project, Settings, Sides } from "../types";
 
 // Each handler knows the arguments of its own command.
 type Handler = (args: any) => unknown;
@@ -85,6 +86,20 @@ export const agent = (id: string, extra: Partial<Agent> = {}): Agent => ({
 
 export const attachment = (name: string, preview: string | null = null): Attachment => ({ id: name, name, size: 1200, preview });
 
+export const change = (path: string, extra: Partial<Change> = {}): Change => ({
+  path,
+  oldPath: null,
+  kind: "modified",
+  added: 2,
+  removed: 1,
+  ...extra,
+});
+
+export const changes = (...files: Change[]): Changes => {
+  const sum = (key: "added" | "removed") => files.reduce((all, file) => all + (file[key] ?? 0), 0);
+  return { state: "known", since: "task", files, count: files.length, added: sum("added"), removed: sum("removed") };
+};
+
 export const memory = (title: string, extra: Partial<MemoryEntry> = {}): MemoryEntry => ({
   id: title,
   layer: "global",
@@ -121,6 +136,10 @@ const initial = () => ({
   noticeAccess: "granted" as NoticeAccess,
   memory: [] as MemoryEntry[],
   git: { state: "repository", branch: "main", hasCommits: true, changedFiles: 2, ahead: 1, behind: 0 } as GitStatus,
+  changes: changes(),
+  files: { paths: [], more: false } as Files,
+  /** One file, whichever is asked for. */
+  sides: { before: { kind: "text", text: "old" }, after: { kind: "text", text: "new" } } as Sides,
   /** What the native folder picker and confirmation dialog answer. */
   picked: null as string | string[] | null,
   confirmed: true,
@@ -143,6 +162,10 @@ const READS: Record<string, Handler> = {
   list_decisions: () => backend.decisions,
   get_notice_access: () => backend.noticeAccess,
   get_project_git: () => backend.git,
+  get_agent_git: () => backend.git,
+  list_changes: () => backend.changes,
+  list_files: () => backend.files,
+  read_file: () => backend.sides,
   list_memory: () => backend.memory.filter((entry) => entry.layer !== "session"),
   list_memory_sessions: ({ agentId }) => backend.memory.filter((it) => it.layer === "session" && it.agentId === agentId),
   search_memory: ({ text }) => backend.memory.filter((entry) => entry.title.includes(text)),
@@ -190,6 +213,7 @@ export function useBackend() {
   beforeEach(() => {
     useNavigation.getState().open("agents");
     clearDrafts();
+    hideShells();
     localStorage.clear();
     backend = initial();
     mockWindows("main");

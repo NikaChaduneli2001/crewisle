@@ -16,7 +16,7 @@ const HISTORY: usize = 1024 * 1024;
 const KILL_AFTER: Duration = Duration::from_secs(5);
 
 /// Says in the replayed output which size the terminal had from there on, or, without a size, that
-/// the new output begins. `TerminalView.tsx` listens for it.
+/// the new output begins. `screen.ts` listens for it.
 const SIZE_MARK: &str = "\x1b]7717;";
 
 /// Receives output. Returning false means the view is gone.
@@ -179,6 +179,13 @@ impl Terminal {
         lock(&self.output).viewers.retain(|(id, _)| *id != viewer_id);
     }
 
+    /// Whether a shell has started something that has not ended.
+    pub fn runs_command(&self) -> bool {
+        let input = lock(&self.input);
+        let foreground = input.as_ref().and_then(|input| input.master.process_group_leader());
+        foreground.is_some_and(|leader| leader != self.pid as i32)
+    }
+
     pub fn quiet_for(&self) -> Duration {
         lock(&self.output).last_at.elapsed()
     }
@@ -201,7 +208,17 @@ impl Terminal {
 
     /// Asks the process to end, and ends it with everything it started if it does not.
     pub fn terminate(self: &Arc<Self>) {
-        self.signal(self.pid as i32, libc::SIGTERM);
+        self.end(libc::SIGTERM);
+    }
+
+    /// The same for a shell. It does not listen to that, but to its terminal being closed, which
+    /// it passes on to what runs in it.
+    pub fn hang_up(self: &Arc<Self>) {
+        self.end(libc::SIGHUP);
+    }
+
+    fn end(self: &Arc<Self>, request: i32) {
+        self.signal(self.pid as i32, request);
         let terminal = self.clone();
         thread::spawn(move || {
             thread::sleep(KILL_AFTER);

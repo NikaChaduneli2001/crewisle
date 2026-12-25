@@ -1,18 +1,13 @@
-import { useCallback, useEffect } from "react";
+import { useCallback } from "react";
 import { useLive } from "../../hooks/useLive";
+import { useOnFocus } from "../../hooks/useOnFocus";
 import { getProjectGit } from "../../services/backend";
 import type { GitStatus } from "../../types";
 
-/** Git changes happen outside Crewisle, so they are read again when its window is focused. */
 export function GitSummary({ projectId }: { projectId: string }) {
   const load = useCallback(() => getProjectGit(projectId), [projectId]);
   const { data, error, reload } = useLive(load);
-
-  useEffect(() => {
-    const onFocus = () => void reload();
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [reload]);
+  useOnFocus(reload);
 
   if (error) return <span className="text-failed">{error}</span>;
   if (!data) return <span className="text-faint">Checking Git…</span>;

@@ -2,7 +2,10 @@ use std::{path::Path, process::Command, time::Duration};
 
 use serde::Serialize;
 
-use crate::{environment, process};
+use crate::{
+    environment,
+    process::{self, Finished},
+};
 
 /// Checking out a large project into a worktree takes a while.
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -48,11 +51,22 @@ pub fn is_only_ignored(folder: &Path, target: &Path) -> bool {
 
 /// Runs Git in `path` and returns what it printed, or its first line of complaint.
 pub fn run(path: &Path, arguments: &[&str]) -> Result<String, String> {
+    let mut command = command(path)?;
+    command.args(arguments);
+    finish(process::run(command, TIMEOUT)?)
+}
+
+/// The same for a `command` from below, which can read `input`.
+pub fn run_command(command: Command, input: Option<Vec<u8>>) -> Result<String, String> {
+    finish(process::run_with(command, input, TIMEOUT)?)
+}
+
+/// Git in `path`, still without arguments.
+pub fn command(path: &Path) -> Result<Command, String> {
     let git = environment::find("git").ok_or("Git was not found")?;
     let mut command = Command::new(git);
     command
         .args(["-c", "core.fsmonitor=false"])
-        .args(arguments)
         .current_dir(path)
         .env("PATH", environment::path_variable())
         .env("LC_ALL", "C")
@@ -60,7 +74,10 @@ pub fn run(path: &Path, arguments: &[&str]) -> Result<String, String> {
     for inherited in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
         command.env_remove(inherited);
     }
-    let finished = process::run(command, TIMEOUT)?;
+    Ok(command)
+}
+
+fn finish(finished: Finished) -> Result<String, String> {
     if finished.success {
         return Ok(finished.stdout);
     }

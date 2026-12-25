@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+        mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError,
     },
     thread,
     time::{Duration, Instant},
@@ -27,6 +27,7 @@ use super::{
 use crate::{
     accounts::{self, limits},
     activity::{self, NewEvent},
+    changes::Snapshots,
     cli::{self, Cli, Provider},
     database::{now, Db},
     error::{AppError, AppResult},
@@ -54,6 +55,9 @@ const PASTE_SETTLES: Duration = Duration::from_millis(150);
 /// times by itself before it says so.
 const RETRY_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 const MAX_RETRIES: u32 = 20;
+/// How long a task waits until its folder is remembered as it was. The tools give up on an answer
+/// after 4 seconds, and then the agent would miss what else it is told.
+const SNAPSHOT_LIMIT: Duration = Duration::from_secs(2);
 const PASTE_START: &str = "\x1b[200~";
 const GO_ON: &str = "The connection was lost and is back. See what is already done, don't do it again, and go on from there.";
 
@@ -70,6 +74,7 @@ struct Inner {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     approvals: Mutex<Vec<Pending>>,
     attachments: Attachments,
+    snapshots: Snapshots,
     /// Of the terminal that was looked at last. The next one starts with it, since a tool that
     /// is resized while it draws leaves traces.
     size: Mutex<Size>,
@@ -212,7 +217,12 @@ fn keep<T>(result: AppResult<T>) {
 }
 
 impl Runtime {
-    pub fn new(db: Db, attachments: PathBuf, notify: impl Fn(&'static str) + Send + Sync + 'static) -> Self {
+    pub fn new(
+        db: Db,
+        attachments: PathBuf,
+        snapshots: PathBuf,
+        notify: impl Fn(&'static str) + Send + Sync + 'static,
+    ) -> Self {
         Self(Arc::new(Inner {
             db,
             notify: Box::new(notify),
@@ -220,6 +230,7 @@ impl Runtime {
             sessions: Mutex::default(),
             approvals: Mutex::default(),
             attachments: Attachments::new(attachments),
+            snapshots: Snapshots::new(snapshots),
             size: Mutex::default(),
         }))
     }
@@ -265,7 +276,30 @@ impl Runtime {
         &self.0.attachments
     }
 
-    fn session(&self, agent_id: &str) -> Option<Arc<Session>> {
+    pub fn snapshots(&self) -> &Snapshots {
+        &self.0.snapshots
+    }
+
+    /// Remembers how the agent's folder is before it begins a task, to tell later what it
+    /// changed. In a huge folder this goes on while the agent is already reading.
+    fn begin_changes(&self, session: &Arc<Session>) {
+        let (done, wait) = mpsc::channel::<()>();
+        let (runtime, session) = (self.clone(), session.clone());
+        thread::spawn(move || {
+            // A folder without Git has nothing to compare with, which is no failure.
+            match runtime.0.snapshots.begin(&session.agent_id, Path::new(&session.cwd)) {
+                Err(problem) if !problem.contains("not a git repository") => {
+                    eprintln!("The start of a task could not be remembered: {problem}");
+                }
+                _ => {}
+            }
+            drop(done);
+            runtime.changed(ACTIVITY_APPENDED);
+        });
+        let _ = wait.recv_timeout(SNAPSHOT_LIMIT);
+    }
+
+    pub(super) fn session(&self, agent_id: &str) -> Option<Arc<Session>> {
         lock(&self.0.sessions).get(agent_id).cloned()
     }
 
@@ -430,9 +464,11 @@ impl Runtime {
         });
     }
 
-    /// Forgets an ended session's output, and what was attached if that is still there.
+    /// Forgets an ended session's output, how its folder was, and what was attached if that is
+    /// still there.
     pub fn forget(&self, agent_id: &str) {
         lock(&self.0.sessions).remove(agent_id);
+        keep(self.0.snapshots.forget(agent_id).map_err(AppError::Internal));
         keep(self.0.attachments.clear_for(agent_id));
     }
 
@@ -642,6 +678,8 @@ impl Runtime {
             }
             "UserPromptSubmit" if of_helper => {}
             "UserPromptSubmit" => {
+                // A word to an agent in the middle of its work belongs to the same task.
+                let is_new = !matches!(lock(&session.live).status, Status::Running | Status::WaitingApproval);
                 self.expire_requests(session);
                 let prompt = text("prompt");
                 let retries = {
@@ -659,6 +697,9 @@ impl Runtime {
                     self.update(session, Status::Running, Some(&notice));
                     self.event(session, "agent.notified", &notice, false);
                 } else {
+                    if is_new {
+                        self.begin_changes(session);
+                    }
                     let words = attachments::words(prompt);
                     keep(store::set_task(&self.0.db, &session.agent_id, &words));
                     self.update(session, Status::Running, Some("Working"));

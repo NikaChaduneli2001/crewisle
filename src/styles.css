@@ -21,6 +21,20 @@
   --color-waiting: #ffc773;
   --color-failed: #ff7a87;
 
+  /* What happened to a line or a file. */
+  --color-added: #7fe3ac;
+  --color-removed: #ff9aa4;
+  --color-modified: #74aaff;
+  --color-renamed: #b9b0ff;
+
+  --animate-rise: rise 0.18s ease-out;
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(18px);
+    }
+  }
+
   --background-image-rim: linear-gradient(100deg, #74dcff, #3b82ff 36%, #ff8347 60%, #ffc773);
   --background-image-warm: linear-gradient(100deg, #ff8347, #ffc773);
   --background-image-heat: linear-gradient(90deg, #74dcff, #3b82ff 36%, #ff8347 60%, #ffc773);

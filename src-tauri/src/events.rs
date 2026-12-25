@@ -9,6 +9,8 @@ pub const AGENTS_CHANGED: &str = "agents:changed";
 pub const AGENT_OPENED: &str = "agents:open";
 pub const APPROVALS_CHANGED: &str = "approvals:changed";
 pub const MEMORY_CHANGED: &str = "memory:changed";
+/// The shell in the folder of the agent with this id has ended.
+pub const SHELL_ENDED: &str = "shell:ended";
 pub const ACTIVITY_APPENDED: &str = "activity:appended";
 
 /// Tells every open window that something changed. The change itself is already stored, so

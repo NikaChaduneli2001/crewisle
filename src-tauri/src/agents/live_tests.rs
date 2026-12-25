@@ -190,7 +190,7 @@ impl World {
             .execute_batch("INSERT INTO project_accounts VALUES ('p', 'a1', ''), ('p', 'a2', ''), ('q', 'a1', '')")
             .unwrap();
 
-        let runtime = Runtime::new(db.clone(), base.join("attachments"), |_| {});
+        let runtime = Runtime::new(db.clone(), base.join("attachments"), base.join("snapshots"), |_| {});
         runtime.listen().unwrap();
         Self { db, data_dir: DataDir(base.join("data")), runtime, project, sent, _dir: dir }
     }

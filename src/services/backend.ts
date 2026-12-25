@@ -6,10 +6,12 @@ import type {
   AgentDraft,
   Approval,
   Attachment,
+  Changes,
   CodexModel,
   Decision,
   Effort,
   Environment,
+  Files,
   GitStatus,
   MemoryDraft,
   MemoryEntry,
@@ -17,6 +19,8 @@ import type {
   Project,
   Provider,
   Settings,
+  Sides,
+  Since,
   Topic,
   Verdict,
 } from "../types";
@@ -100,6 +104,21 @@ export const detachTerminal = (id: string, view: number) => invoke<void>("detach
 export const writeTerminal = (id: string, keys: string) => invoke<void>("write_terminal", { id, keys });
 export const resizeTerminal = (id: string, cols: number, rows: number) =>
   invoke<void>("resize_terminal", { id, cols, rows });
+
+/** What an agent has changed in its folder. */
+export const listChanges = (id: string, since: Since) => invoke<Changes>("list_changes", { id, since });
+/** All files in an agent's folder, without those that Git ignores. */
+export const listFiles = (id: string) => invoke<Files>("list_files", { id });
+export const readFile = (id: string, since: Since, path: string, oldPath: string | null = null) =>
+  invoke<Sides>("read_file", { id, since, path, oldPath });
+export const getAgentGit = (id: string) => invoke<GitStatus>("get_agent_git", { id });
+
+/** The person's own shell in an agent's folder, which is started if there is none. */
+export const openShell = (id: string, output: Channel<ArrayBuffer>) => invoke<void>("open_shell", { id, output });
+export const detachShell = (id: string, view: number) => invoke<void>("detach_shell", { id, view });
+export const writeShell = (id: string, keys: string) => invoke<void>("write_shell", { id, keys });
+export const resizeShell = (id: string, cols: number, rows: number) => invoke<void>("resize_shell", { id, cols, rows });
+export const closeShell = (id: string) => invoke<void>("close_shell", { id });
 
 /** Commands reject with `{ code, message }`; anything else is a failure of the bridge itself. */
 export function errorMessage(error: unknown): string {

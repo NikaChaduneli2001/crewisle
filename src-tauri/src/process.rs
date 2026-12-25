@@ -1,7 +1,7 @@
 //! Runs short command line tools without letting them hang the app.
 
 use std::{
-    io::Read,
+    io::{Read, Write},
     os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
     thread::{self, JoinHandle},
@@ -32,9 +32,19 @@ pub fn end(child: &mut Child) {
 
 /// Runs `command` to its end, or kills it at `timeout`. Both streams are drained meanwhile,
 /// so a tool that prints a lot cannot block on a full pipe.
-pub fn run(mut command: Command, timeout: Duration) -> Result<Finished, String> {
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+pub fn run(command: Command, timeout: Duration) -> Result<Finished, String> {
+    run_with(command, None, timeout)
+}
+
+/// The same for a tool that reads `input`.
+pub fn run_with(mut command: Command, input: Option<Vec<u8>>, timeout: Duration) -> Result<Finished, String> {
+    command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = spawn(&mut command).map_err(|error| format!("Could not be started: {error}"))?;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        // A tool that has read enough hangs up, which is its own business.
+        thread::spawn(move || drop(stdin.write_all(&input)));
+    }
     let stdout = child.stdout.take().map(drain);
     let stderr = child.stderr.take().map(drain);
 
@@ -77,6 +87,13 @@ mod tests {
         assert!(!finished.success);
         assert_eq!(finished.stdout.len(), 300_000);
         assert_eq!(finished.stderr, "oops\n");
+    }
+
+    #[test]
+    fn hands_over_input_larger_than_a_pipe() {
+        let finished = run_with(shell("wc -c"), Some(vec![b'x'; 300_000]), Duration::from_secs(10)).unwrap();
+        assert_eq!(finished.stdout.trim(), "300000");
+        assert!(run_with(shell("exit 0"), Some(vec![b'x'; 300_000]), Duration::from_secs(10)).unwrap().success);
     }
 
     #[test]

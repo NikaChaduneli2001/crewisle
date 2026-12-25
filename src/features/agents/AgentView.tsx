@@ -23,10 +23,14 @@ import {
   typeFiles,
 } from "../../services/backend";
 import { setDraft, useDraft } from "../../store/drafts";
+import { showShell } from "../../store/shells";
 import type { Agent } from "../../types";
 import { LimitRing, LimitText } from "../accounts/Limits";
 import { RequestIsland } from "../approvals/Request";
 import { holdPasted, useAttachments } from "../attachments/useAttachments";
+import { Counts } from "../code/Counts";
+import { useChanges } from "../code/useChanges";
+import { Workspace, type Tab } from "../code/Workspace";
 import { Composer } from "../tasks/Composer";
 import { TerminalView } from "../terminal/TerminalView";
 import { STATUS_LABELS, STATUS_TONES } from "./AgentStatus";
@@ -48,6 +52,10 @@ export function AgentView({ agent, onClose }: { agent: Agent; onClose: () => voi
   const inUse = runsOn(agent);
   const models = useModels(agent.provider, agent.accountId);
   const { tool } = PROVIDERS[agent.provider];
+  const [tab, setTab] = useState<Tab>("conversation");
+  const changes = useChanges(agent.id);
+  // What was there before the first task is not the agent's doing.
+  const done = changes.lacksStart ? undefined : changes.known;
 
   const remove = async () => {
     const confirmed = await confirm(
@@ -70,6 +78,7 @@ export function AgentView({ agent, onClose }: { agent: Agent; onClose: () => voi
         await removeAgent(agent.id, true);
       }
       setDraft(agent.id, "");
+      showShell(agent.id, false);
       onClose();
     });
   };
@@ -180,29 +189,31 @@ export function AgentView({ agent, onClose }: { agent: Agent; onClose: () => voi
             </span>
           </p>
         )}
-        {session && noTerminal !== session ? (
-          <>
-            {!agent.connected && (
-              <p className="mb-2 text-muted">This session has ended. What it printed is still below.</p>
-            )}
-            <TerminalView
-              key={session}
-              agentId={agent.id}
-              readOnly={!agent.connected}
-              onMissing={() => setNoTerminal(session)}
-              onPasteFiles={(files) => void type(files)}
-              onWaiting={() => field.current?.focus()}
-            />
-          </>
-        ) : (
-          <div className="min-h-0 flex-1">
-            <Empty title={session ? "This agent is not running" : "This agent has not started yet"}>
-              {agent.canResume
-                ? "Resume opens its last conversation and waits for you. Nothing is run again by itself."
-                : `Start opens ${tool} in its terminal.`}
-            </Empty>
-          </div>
-        )}
+        <Workspace agent={agent} tab={tab} onTab={setTab} changes={changes}>
+          {session && noTerminal !== session ? (
+            <>
+              {!agent.connected && (
+                <p className="mb-2 text-muted">This session has ended. What it printed is still below.</p>
+              )}
+              <TerminalView
+                key={session}
+                agentId={agent.id}
+                readOnly={!agent.connected}
+                onMissing={() => setNoTerminal(session)}
+                onPasteFiles={(files) => void type(files)}
+                onWaiting={() => field.current?.focus()}
+              />
+            </>
+          ) : (
+            <div className="min-h-0 flex-1">
+              <Empty title={session ? "This agent is not running" : "This agent has not started yet"}>
+                {agent.canResume
+                  ? "Resume opens its last conversation and waits for you. Nothing is run again by itself."
+                  : `Start opens ${tool} in its terminal.`}
+              </Empty>
+            </div>
+          )}
+        </Workspace>
       </div>
       <Sky warm={!!request} />
       {/* The island has room of its own for one line, and grows over the terminal while a task is
@@ -226,6 +237,17 @@ export function AgentView({ agent, onClose }: { agent: Agent; onClose: () => voi
               disabled={busy}
               onSend={() => void send()}
             >
+              {!!done?.count && tab === "conversation" && (
+                <button
+                  type="button"
+                  title="Show what changed"
+                  onClick={() => setTab("changes")}
+                  className="flex h-[30px] shrink-0 items-center gap-2 rounded-full bg-white/7 px-3 whitespace-nowrap hover:bg-white/12"
+                >
+                  {done.count === 1 ? "1 file" : `${done.count} files`}
+                  <Counts added={done.added} removed={done.removed} />
+                </button>
+              )}
               <ModelChoice
                 label="Model"
                 models={models}

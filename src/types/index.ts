@@ -122,6 +122,51 @@ export type GitStatus =
   | { state: "missing_folder" }
   | { state: "unavailable"; problem: string };
 
+/** Since when changes count: the start of the agent's task, the last commit, or the start of its branch. */
+export type Since = "task" | "commit" | "branch";
+
+export interface Change {
+  path: string;
+  /** What a renamed file was called before. */
+  oldPath: string | null;
+  kind: "added" | "modified" | "deleted" | "renamed";
+  /** In lines. Null for what is not text. */
+  added: number | null;
+  removed: number | null;
+}
+
+export type Changes =
+  | {
+      state: "known";
+      /** Not always what was asked for: the start of a task is only known if Crewisle saw it. */
+      since: Since;
+      /** The first of them, by path. */
+      files: Change[];
+      count: number;
+      added: number;
+      removed: number;
+    }
+  | { state: "not_repository" };
+
+export type Content =
+  | { kind: "text"; text: string }
+  | { kind: "missing" }
+  | { kind: "binary" }
+  | { kind: "too_large" }
+  | { kind: "submodule" };
+
+/** One file before and after. */
+export interface Sides {
+  before: Content;
+  after: Content;
+}
+
+export interface Files {
+  paths: string[];
+  /** There are more than are listed. */
+  more: boolean;
+}
+
 export type AgentStatus =
   | "idle"
   | "starting"

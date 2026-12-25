@@ -11,7 +11,7 @@ import { fileSize } from "./Attachments";
 vi.mock("../terminal/TerminalView", () => ({
   TerminalView: ({ onPasteFiles }: { onPasteFiles: (files: File[]) => void }) => (
     <button type="button" onClick={() => onPasteFiles([new File(["x"], "image.png")])}>
-      Terminal
+      Conversation in the terminal
     </button>
   ),
 }));
@@ -103,13 +103,13 @@ test("a file that can't be taken is explained", async () => {
 
 test("what is pasted into the terminal of an agent goes to its prompt", async () => {
   await openAgent({ connected: true, startedAt: "2026-01-01T10:00:00.000Z", status: "running" });
-  await userEvent.click(screen.getByRole("button", { name: "Terminal" }));
+  await userEvent.click(screen.getByRole("button", { name: "Conversation in the terminal" }));
   await waitFor(() => expect(calls("type_files")).toEqual([{ id: "Tests", files: ["image.png"] }]));
 
   backend.overrides.type_files = () => {
     throw { code: "invalid", message: "Answer Claude's question in the terminal first" };
   };
-  await userEvent.click(screen.getByRole("button", { name: "Terminal" }));
+  await userEvent.click(screen.getByRole("button", { name: "Conversation in the terminal" }));
   await screen.findByText(/Answer Claude's question/);
   expect(calls("release_files")).toEqual([{ ids: ["image.png"] }]);
 });

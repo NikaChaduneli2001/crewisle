@@ -11,6 +11,7 @@ Crewisle is a Mac app that runs several Claude Code and Codex agents at once. Ea
 - **Several accounts side by side.** Add as many Claude and ChatGPT accounts as you have. Each keeps its own sign-in, and you see how much of its limits is used.
 - **Real terminals.** Every agent is the real `claude` or `codex` on your Mac. You can type into its terminal at any time.
 - **Tasks with everything they need.** Write what should be done, choose the model and the effort, and add pictures or files.
+- **See what changed.** Beside the conversation you see each file an agent changed, line by line, and all of the code. A small terminal below it is yours, to push or to try something.
 - **Few questions.** By default an agent asks only before something destructive, such as deleting work that Git does not have. You answer in the app, on the island or, for Claude Code, in the terminal.
 - **One memory.** What agents learn about your projects, and what you tell them about yourself, is kept on your Mac and shared by agents of all accounts.
 - **Work apart if you want.** An agent works in the project folder, or in a Git worktree of its own.
@@ -46,7 +47,7 @@ You need Claude Code or Codex, or both. The last four are only for building the 
 | Xcode command line tools | 16 or newer, for Swift 6 and Git | `xcrun swift --version` shows Swift 6 or newer |
 | Node.js | An LTS version: 22.13 or newer, 24 or 26 | `node --version` |
 | Rust | 1.94 or newer | `rustc --version` |
-| Disk space | About 1.5 GB for building. The app itself takes 9 MB. | |
+| Disk space | About 1.5 GB for building. The app itself takes 10 MB. | |
 
 So far Crewisle has been built and used only on an Apple silicon Mac (M1 Pro) with macOS 27, Claude Code 2.1.358, Codex 0.151 and 0.180, Swift 6.4, Node 22.16 and Rust 1.98. Intel Macs and older versions of macOS should work but are untested.
 
@@ -153,6 +154,8 @@ To give an agent its next task, open it and write in the island below its termin
 > - By default Codex agents run in Codex's sandbox, which lets them write only in the project folder. To go beyond it they ask Codex's own reviewer, which is a model and not you.
 > - In a folder it does not know yet, either tool first asks in the terminal whether you trust it.
 
+**Changes** and **Code**, above the terminal, show what the agent did. **Terminal** beside them opens your own shell in the agent's folder, for example for `git push`.
+
 Closing the window leaves Crewisle and its agents running. Cmd+Q quits and stops them, and **Resume** continues an agent later.
 
 | Shortcut | What it does |
@@ -160,6 +163,8 @@ Closing the window leaves Crewisle and its agents running. Cmd+Q quits and stops
 | Cmd+N | New task |
 | Cmd+1 to Cmd+6 | Agents, Projects, Accounts, Memory, Activity, Settings |
 | Cmd+, | Settings |
+| Cmd+J | On the page of an agent: open or hide your own terminal |
+| Cmd+F | In code you have clicked into: search |
 
 ## Update
 
@@ -224,7 +229,7 @@ What Crewisle reports about its own problems is in `~/.crewisle/crewisle.log`.
 - **`src-tauri/`** (Rust) owns all state. Each module holds its queries, commands and tests; `database/` runs the migrations in `migrations/`. A released migration is never edited, a schema change is a new one.
 - **`src-tauri/macos-overlay/`** (Swift) is the island and the notifications. `build.rs` compiles it into the program. `src/island/` and `src/notices.rs` send it what to show and carry out its clicks.
 - **`src/`** (React) only displays. It calls commands through `services/backend.ts` and reloads when Rust emits one of the events in `src-tauri/src/events.rs`. `types/` mirrors the Rust structs by hand.
-- **`~/.crewisle/`** holds the data, readable only by you. `accounts/<id>/` is the `CLAUDE_CONFIG_DIR` or `CODEX_HOME` of one account and is never reused for another. `worktrees/<agent id>/` is the checkout of an agent that works apart. `memory/` is the memory as Markdown files. `crewisle.log` has what Crewisle reported about its own problems, unless a terminal showed it.
+- **`~/.crewisle/`** holds the data, readable only by you. `accounts/<id>/` is the `CLAUDE_CONFIG_DIR` or `CODEX_HOME` of one account and is never reused for another. `worktrees/<agent id>/` is the checkout of an agent that works apart. `memory/` is the memory as Markdown files. `snapshots/<agent id>/` is how the agent's folder was when its task began. `crewisle.log` has what Crewisle reported about its own problems, unless a terminal showed it.
 
 ### How an agent runs
 
@@ -248,6 +253,15 @@ By default an agent asks only before it destroys something that can't be brought
 - What an agent types into a program that is already running, such as an open shell, is not looked at.
 - Settings can make agents ask every time, or leave it to the account. Both count from an agent's next start.
 - **Activity → Approval history** shows what was asked, what was answered and where.
+
+### Changes, code and your own terminal
+
+- **Since this task** compares the folder with how it was when you gave the agent its task, so what it has already committed counts too, and so does what a command changed. A word to an agent that is still working belongs to the same task. **Not committed** compares with the last commit, and **Whole branch**, in a worktree, with where the branch began.
+- For that, `changes/snapshots.rs` takes the folder into a Git tree when a task begins. The tree and the files in it are in `~/.crewisle/snapshots/<agent id>/`, and nothing is added to your repository. They are replaced with the next task and deleted with the agent. Files that Git ignores are left out, and so are new ones over 20 MB.
+- It shows what changed in the folder, and not by whom. When two agents work in the same folder, or you do too, each one's page shows the changes of all. In a worktree an agent is alone.
+- Code is only shown and can't be edited there. A project without Git has its code, but no changes. The colors come from CodeMirror.
+- The terminal is your login shell and no agent: Crewisle does not watch what you do in it, and it has your own sign-ins and not those of an account. Each agent's folder has one. Hiding it leaves it running, and `exit`, the trash can, removing the agent or quitting end it.
+- It opens beside the changes and the code and not below the conversation, because Claude Code would print its last lines again each time the size of its own terminal changes.
 
 ### Pictures and files
 
@@ -310,7 +324,7 @@ Claude Code connects to MCP servers in the background, so the tools can be missi
 - **Crewisle ends unexpectedly.** Its agents end with it. At the next start, any that is left over is ended, open requests expire, and each agent shows as stopped with its conversation ready to resume. Nothing is resumed by itself, since that could repeat something.
 - **The connection to Claude or ChatGPT is lost**, or their servers fail. The tool first tries again by itself. After it gives up, Crewisle tells the agent every 10 seconds to go on in the same conversation, at most 20 times, and to look at what is already done before it does anything. Typing in its terminal, Esc or Stop ends that. Limits that are used up, a missing sign-in and the like are not tried again, because waiting a few seconds doesn't help there.
 - **An agent ends.** The others are not affected, and what it printed can still be read.
-- **Quitting** stops all agents first. It asks before that if any is running.
+- **Quitting** stops all agents first, and what runs in your own terminals. It asks before that if there is any.
 - While agents run, macOS is asked not to slow Crewisle down in the background, because they wait for its answers. The Mac may still go to sleep.
 - The activity feed forgets what is older than 90 days, or as long as Settings say. Approval history, tasks and memory stay.
 

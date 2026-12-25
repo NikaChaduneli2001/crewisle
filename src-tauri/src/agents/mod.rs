@@ -30,6 +30,7 @@ use crate::{
     events::{announce, ACCOUNTS_CHANGED, AGENTS_CHANGED, MEMORY_CHANGED, PROJECTS_CHANGED},
     projects::worktree,
     settings::{self, Effort, ExecutionMode},
+    shell::Shells,
     terminal::Size,
     validate, DataDir,
 };
@@ -155,6 +156,16 @@ pub fn list(db: &Database, runtime: &Runtime) -> AppResult<Vec<Agent>> {
     Ok(agents)
 }
 
+/// An agent, and the folder it works in.
+pub fn place(db: &Database, id: &str) -> AppResult<(Agent, PathBuf)> {
+    let agent = store::get(db, id)?;
+    let folder = runtime::folder(&agent)?;
+    if !folder.is_dir() {
+        return Err(AppError::Invalid(format!("{} was not found", folder.display())));
+    }
+    Ok((agent, folder))
+}
+
 fn announce_all(app: &AppHandle) {
     for event in [AGENTS_CHANGED, PROJECTS_CHANGED, ACCOUNTS_CHANGED] {
         announce(app, event, ());
@@ -270,10 +281,14 @@ pub fn remove_agent(
     app: AppHandle,
     db: State<'_, Db>,
     runtime: State<'_, Runtime>,
+    shells: State<'_, Shells>,
     id: String,
     keep_files: bool,
 ) -> AppResult<()> {
     let result = remove(&db, &runtime, &id, keep_files);
+    if result.is_ok() {
+        shells.close(&id);
+    }
     announce_all(&app);
     announce(&app, MEMORY_CHANGED, ());
     result
@@ -328,10 +343,12 @@ pub fn resize_terminal(runtime: State<'_, Runtime>, id: String, cols: u16, rows:
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    use serde_json::json;
 
     use super::*;
-    use crate::projects::git;
+    use crate::{projects::git, settings::Permissions};
 
     struct World {
         db: Db,
@@ -362,7 +379,7 @@ mod tests {
                 project.display()
             ))
             .unwrap();
-        let runtime = Runtime::new(db.clone(), dir.path().join("attachments"), |_| {});
+        let runtime = Runtime::new(db.clone(), dir.path().join("attachments"), dir.path().join("snapshots"), |_| {});
         World { db, data_dir: DataDir(dir.path().join("data")), runtime, project, _dir: dir }
     }
 
@@ -402,6 +419,37 @@ mod tests {
         let w = world();
         assert!(create(&w.db, &w.data_dir, &draft("a2", ExecutionMode::Worktree)).is_err());
         assert!(!w.data_dir.worktrees().exists());
+    }
+
+    #[test]
+    fn a_task_is_compared_with_how_its_folder_was() {
+        let w = world();
+        let agent = create(&w.db, &w.data_dir, &draft("a1", ExecutionMode::Shared)).unwrap();
+        let tool = w.project.with_file_name("claude");
+        fs::write(&tool, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        settings::update(&w.db, json!({ "claudePath": tool }).as_object().unwrap().clone()).unwrap();
+        w.runtime.listen().unwrap();
+        let cli = Cli::locate(&w.db, Provider::Claude).unwrap();
+        w.runtime.start(&cli, &agent, Start { fresh: true, permissions: Permissions::Ask, task: None }).unwrap();
+
+        let session = w.runtime.session(&agent.id).unwrap();
+        let report = |event: &str, prompt: &str| {
+            w.runtime.report(&session, &json!({ "hook_event_name": event, "prompt": prompt, "session_id": "c" }));
+        };
+        let base = || w.runtime.snapshots().base(&agent.id);
+        assert_eq!(base(), None);
+        report("UserPromptSubmit", "Fix it");
+        let first = base().expect("the start of a task is remembered before the agent goes on");
+        fs::write(w.project.join("a.txt"), "changed").unwrap();
+        report("UserPromptSubmit", "And that too");
+        assert_eq!(base().as_ref(), Some(&first), "it is still at the same task");
+        report("Stop", "");
+        report("UserPromptSubmit", "Something else");
+        assert!(base().is_some_and(|second| second != first));
+
+        remove(&w.db, &w.runtime, &agent.id, false).unwrap();
+        assert_eq!(base(), None);
     }
 
     #[test]

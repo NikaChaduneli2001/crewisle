@@ -1,6 +1,7 @@
 mod accounts;
 mod activity;
 mod agents;
+mod changes;
 mod cli;
 mod database;
 mod environment;
@@ -15,6 +16,7 @@ mod process;
 mod projects;
 mod redact;
 mod settings;
+mod shell;
 mod terminal;
 mod validate;
 
@@ -35,6 +37,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use accounts::SignIns;
 use agents::Runtime;
 use database::Database;
+use shell::Shells;
 
 const MAIN_WINDOW: &str = "main";
 const QUIT: &str = "quit";
@@ -91,6 +94,10 @@ impl DataDir {
     fn attachments(&self) -> PathBuf {
         self.0.join("attachments")
     }
+
+    fn snapshots(&self) -> PathBuf {
+        self.0.join("snapshots")
+    }
 }
 
 pub fn run() {
@@ -109,7 +116,7 @@ pub fn run() {
         Ok(database) => Arc::new(database),
         Err(error) => fail(&format!("The data in {} could not be opened.\n\n{error}", data_dir.0.display())),
     };
-    let attachments = data_dir.attachments();
+    let (attachments, snapshots) = (data_dir.attachments(), data_dir.snapshots());
     // After the folder was made, and before anything can go wrong unseen.
     log::start(&data_dir.0.join("crewisle.log"));
 
@@ -119,6 +126,7 @@ pub fn run() {
         .manage(database.clone())
         .manage(data_dir)
         .manage(SignIns::default())
+        .manage(Shells::default())
         .menu(menu)
         // macOS may end the process that draws the window, such as when memory runs out. The
         // agents don't live there, so the window only has to be drawn again.
@@ -137,7 +145,8 @@ pub fn run() {
             // Asking the login shell takes a moment, so it happens before anything needs it.
             thread::spawn(environment::variables);
             let handle = app.handle().clone();
-            let runtime = Runtime::new(database, attachments, move |event| events::announce(&handle, event, ()));
+            let notify = move |event| events::announce(&handle, event, ());
+            let runtime = Runtime::new(database, attachments, snapshots, notify);
             runtime.recover()?;
             runtime.listen()?;
             app.manage(runtime);
@@ -189,6 +198,10 @@ pub fn run() {
             agents::stop_agent,
             agents::type_files,
             agents::write_terminal,
+            changes::get_agent_git,
+            changes::list_changes,
+            changes::list_files,
+            changes::read_file,
             environment::get_environment,
             memory::add_memory,
             memory::delete_memory,
@@ -211,6 +224,11 @@ pub fn run() {
             projects::set_project_accounts,
             settings::get_settings,
             settings::update_settings,
+            shell::close_shell,
+            shell::detach_shell,
+            shell::open_shell,
+            shell::resize_shell,
+            shell::write_shell,
         ])
         .build(tauri::generate_context!())
         .expect("the bundled Tauri configuration is valid")
@@ -218,6 +236,7 @@ pub fn run() {
             RunEvent::Reopen { .. } => show_main_window(app),
             RunEvent::Exit => {
                 app.state::<SignIns>().cancel_all();
+                app.state::<Shells>().close_all();
                 app.state::<Runtime>().stop_all();
                 if let Err(error) = app.state::<Runtime>().attachments().clear() {
                     eprintln!("Attached files could not be deleted: {error}");
@@ -280,14 +299,12 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 fn quit(app: &AppHandle) {
-    let running = app.state::<Runtime>().connected_count();
-    if running == 0 {
+    let Some(warning) = warning(app.state::<Runtime>().connected_count(), app.state::<Shells>().busy_count()) else {
         return app.exit(0);
-    }
-    let agents = if running == 1 { "1 agent is".into() } else { format!("{running} agents are") };
+    };
     let handle = app.clone();
     app.dialog()
-        .message(format!("{agents} still running and will be stopped. You can resume the conversation later."))
+        .message(warning)
         .title("Quit Crewisle?")
         .buttons(MessageDialogButtons::OkCancelCustom("Quit".into(), "Cancel".into()))
         .show(move |confirmed| {
@@ -295,6 +312,23 @@ fn quit(app: &AppHandle) {
                 handle.exit(0);
             }
         });
+}
+
+/// What quitting would stop, if anything.
+fn warning(agents: usize, commands: usize) -> Option<String> {
+    let are = |count: usize, what: &str| if count == 1 { format!("1 {what} is") } else { format!("{count} {what}s are") };
+    match (agents, commands) {
+        (0, 0) => None,
+        (0, _) => Some(format!("{} still running in a terminal and will be stopped.", are(commands, "command"))),
+        (_, 0) => Some(format!(
+            "{} still running and will be stopped. You can resume the conversation later.",
+            are(agents, "agent")
+        )),
+        _ => Some(format!(
+            "{} still running and will be stopped, along with what runs in a terminal. You can resume the conversation later.",
+            are(agents, "agent")
+        )),
+    }
 }
 
 /// Closing the window keeps the app and its agents running; Cmd+Q quits. A full
@@ -330,7 +364,15 @@ fn fail(message: &str) -> ! {
 mod tests {
     use std::fs;
 
-    use super::DataDir;
+    use super::{warning, DataDir};
+
+    #[test]
+    fn quitting_asks_only_when_something_would_be_stopped() {
+        assert_eq!(warning(0, 0), None);
+        assert!(warning(1, 0).unwrap().starts_with("1 agent is still running and"));
+        assert!(warning(0, 2).unwrap().starts_with("2 commands are still running in a terminal"));
+        assert!(warning(3, 1).unwrap().contains("along with"));
+    }
 
     #[test]
     fn data_from_before_the_new_name_stays_in_use() {
