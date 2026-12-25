@@ -313,6 +313,34 @@ test("a Codex agent can be set up when its models are not known", async () => {
   await screen.findByText("Start opens Codex in its terminal.");
 });
 
+test("the cursor stays in the task, whatever else on its island is used", async () => {
+  backend.agents = [agent("Tests", { connected: true, startedAt: "2026-01-01T10:00:00.000Z", status: "running" })];
+  openAgent("Tests");
+  render(<AgentsPage />);
+  const form = await screen.findByRole("form", { name: "New task" });
+  const task = within(form).getByLabelText<HTMLTextAreaElement>("Task");
+  await userEvent.click(form);
+  await userEvent.keyboard("a");
+  await userEvent.click(within(form).getByRole("button", { name: "Attach files…" }));
+  await userEvent.keyboard("b");
+  await userEvent.selectOptions(within(form).getByLabelText("Model"), "haiku");
+  await waitFor(() => expect(document.activeElement).toBe(task));
+  await userEvent.keyboard("c");
+  expect(task.value).toBe("abc");
+
+  await waitFor(() => expect(within(form).getByLabelText<HTMLSelectElement>("Model").disabled).toBe(false));
+  within(form).getByLabelText("Model").focus(); // As when its menu was closed without a choice.
+  await userEvent.keyboard("s");
+  expect(task.value).toBe("abcs");
+
+  await userEvent.selectOptions(within(form).getByLabelText("Model"), "Another model…");
+  const name = within(form).getByLabelText("Full name of the model");
+  expect(document.activeElement).toBe(name);
+  await userEvent.type(name, "claude-opus-5{Enter}");
+  await waitFor(() => expect(document.activeElement).toBe(task));
+  expect(backend.calls.filter(([command]) => command === "assign_task")).toEqual([]);
+});
+
 test("a running agent keeps its model and effort until it is restarted", async () => {
   const inUse = { modelInUse: "Sonnet 5.6", effortInUse: "medium" };
   backend.agents = [agent("Backend", { connected: true, choiceWaits: true, model: "opus", ...inUse, status: "completed" })];

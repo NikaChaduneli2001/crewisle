@@ -42,17 +42,38 @@ export function Composer(props: ComposerProps) {
     element.style.height = `${element.scrollHeight}px`;
   }, [text, isSlim]);
 
+  // Only one line of the island is the text. Whatever else in it is used, the cursor stays in the
+  // text, or what is written next would be lost.
+  const write = () => field.current?.focus();
+  const onMouseDown = (event: React.MouseEvent) => {
+    const target = event.target as Element;
+    if (target.closest("textarea, input, select, [role=alert]")) return;
+    event.preventDefault();
+    write();
+    if (!target.closest("button")) setUsed(true);
+  };
+  const onKeyDown = ({ target, currentTarget, key, metaKey, ctrlKey }: React.KeyboardEvent) => {
+    const isMenu = target instanceof HTMLSelectElement;
+    // A menu that was closed keeps the focus, and a letter would choose something else in it.
+    if ((isMenu ? key !== " " : target === currentTarget) && key.length === 1 && !metaKey && !ctrlKey) write();
+    // The name of a model was written.
+    if (target instanceof HTMLInputElement && (key === "Enter" || key === "Escape")) requestAnimationFrame(write);
+  };
+
   return (
     <Island slim={isSlim}>
       <form
         aria-label={label}
-        // Takes the focus when a button in it is clicked, which WebKit does not give to buttons.
+        // Takes the focus when a message in it is selected.
         tabIndex={-1}
         className={`flex flex-wrap items-center gap-x-[18px] outline-none ${isSlim ? "py-3 pr-3.5 pl-[26px]" : "gap-y-4 py-5 pr-5 pl-7"}`}
         onSubmit={(event) => {
           event.preventDefault();
           if (canSend) onSend();
         }}
+        onMouseDown={onMouseDown}
+        onKeyDown={onKeyDown}
+        onChange={(event) => (event.target as Element) instanceof HTMLSelectElement && write()}
         onBlur={({ currentTarget }) => {
           // The window can lose the focus too, and gives it back to the same place.
           requestAnimationFrame(() => setUsed((used) => used && currentTarget.contains(document.activeElement)));

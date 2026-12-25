@@ -58,7 +58,8 @@ export function TerminalView({ agentId, readOnly, onMissing, onPasteFiles, onWai
     void connection.attached.then((found) => {
       if (closed) return;
       if (!found) return missing.current();
-      view.focus();
+      // An agent can be started again while its next task is written, which must not end up in here.
+      if (!document.activeElement?.matches("input, textarea, [contenteditable=true]")) view.focus();
     });
     refit.current = connection.refit;
 
