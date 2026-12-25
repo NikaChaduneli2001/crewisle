@@ -83,6 +83,8 @@ export const agent = (id: string, extra: Partial<Agent> = {}): Agent => ({
   connected: false,
   choiceWaits: false,
   retrying: false,
+  question: null,
+  waitingSince: null,
   ...extra,
 });
 

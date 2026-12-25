@@ -13,6 +13,7 @@ Crewisle is a Mac app that runs several Claude Code and Codex agents at once. Ea
 - **Tasks with everything they need.** Write what should be done, choose the model and the effort, and add pictures or files.
 - **See what changed, and change it.** Beside the conversation you see each file an agent changed, line by line, and all of the code, which you can edit too. A small terminal below it is yours, to push or to try something.
 - **Few questions.** By default an agent asks only before something destructive, such as deleting work that Git does not have. You answer in the app, on the island or, for Claude Code, in the terminal.
+- **Nobody waits unseen.** An agent that asks something turns the island yellow until you answer, and after 5 minutes you are reminded with a sound.
 - **One memory.** What agents learn about your projects, and what you tell them about yourself, is kept on your Mac and shared by agents of all accounts.
 - **Work apart if you want.** An agent works in the project folder, or in a Git worktree of its own.
 
@@ -247,6 +248,7 @@ What Crewisle reports about its own problems is in `~/.crewisle/crewisle.log`.
 3. The reports set the agent's status, task and activity. The text in the terminal decides none of this. Only the tool's own empty prompt is recognized there, to keep it out of sight (`src/features/terminal/prompt.ts`). What Codex does not report, such as its limits and why an answer failed, is read from its own record of the conversation (`agents/transcript.rs`).
 4. A permission request of Claude Code shows in the terminal and in the app at once, and the first answer counts. If Crewisle is gone, the terminal's own question still works.
 5. A request of Codex is answered in the app or on the island. The terminal shows that it waits, and Esc there rejects it. By default, a tool that Crewisle could not look at first does not run.
+6. A question, a plan to review or whether to trust a folder is answered only in the terminal. Until then the agent counts as waiting, also while its helpers work on. Claude Code does not report that a question was closed with Esc, so Crewisle takes it from the key.
 
 Claude Code runs without its fullscreen view (`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN`). There it would draw each step of scrolling itself, which is slow. Without it the conversation lies in Crewisle's terminal and scrolls at once. The price: when the terminal gets wider or narrower, Claude Code prints about the last 100 lines again, so they are there twice further up.
 
@@ -304,7 +306,8 @@ Photos and files go along with a task: choose them with the paper clip, drop the
 
 They tell when an agent needs you, is done, or has stopped with an error. Each kind can be turned off under Settings → Notifications.
 
-- They come only while Crewisle is not the app in front. A request is left to the island while the island is up.
+- They come only while Crewisle is not the app in front. A request or a question is left to the island while the island is up.
+- If it is still not answered after 5 minutes, you are reminded once with a sound, also when the island is up or Crewisle is in front.
 - There is one for each agent, the latest. It goes away when the agent works on, and a click opens the agent.
 - macOS asks for permission when an agent is first started.
 
@@ -319,6 +322,7 @@ macOS has no Dynamic Island for apps to use. This is a floating panel of our own
 - When an agent is done, the island opens into a card with confetti, colored light runs around its edge and the agent's character cheers. The card stays until you point at it, or until the agent works again. It comes only while the island is up.
 - Pointing at the card opens what the agent said last, and "Show all" the other agents. The light and the character follow the pointer there, and pressing beside it makes it leap. Leaving puts it all away. With "Reduce motion" in macOS nothing moves.
 - Pointing at a finished agent shows an ×, which hides it from the island. Its session is not touched, and it is back as soon as it does something again.
+- It opens by itself for a new request or question, unless you are in Crewisle, and closes again after 12 seconds. It stays yellow until you have answered, and the list says how long each agent has waited. A question leads to the agent's terminal, where it is answered. An agent that is only ready for its next task does not count.
 - Approve and Reject answer the same request as the app and the terminal do. They count only 0.6 seconds after they appear, so that a click meant for something else approves nothing.
 
 ### The memory

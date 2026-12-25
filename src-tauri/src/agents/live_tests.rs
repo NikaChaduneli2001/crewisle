@@ -35,8 +35,9 @@ pub(super) type Sent = Arc<std::sync::Mutex<Vec<Value>>>;
 
 /// Answers the newest instruction. `RUN<command>` calls Bash, `ASK<>` asks a question and
 /// `SLOW<>` thinks for a long time. `BACK<command>` runs one in the background, and
-/// `NOTE<kind|title|note|said>` remembers something, and `READ<path>` reads a file. `DROP<n>`
-/// is answered only after it failed n times. Anything else, and every tool result, gets "All done.".
+/// `NOTE<kind|title|note|said>` remembers something, and `READ<path>` reads a file. `BOTH<path>`
+/// asks and reads at once. `DROP<n>` is answered only after it failed n times. Anything else, and
+/// every tool result, gets "All done.".
 async fn messages(State(sent): State<Sent>, Json(body): Json<Value>) -> Response {
     let text = body["messages"].to_string();
     let asked = |body: &Value| body["tools"].as_array().is_some_and(|tools| !tools.is_empty()) && body["messages"].to_string().contains("DROP<");
@@ -50,7 +51,7 @@ async fn messages(State(sent): State<Sent>, Json(body): Json<Value>) -> Response
         let error = json!({ "type": "error", "error": { "type": "api_error", "message": "Internal server error" } });
         return (StatusCode::INTERNAL_SERVER_ERROR, [("x-should-retry", "false")], Json(error)).into_response();
     }
-    let newest = ["READ<", "RUN<", "BACK<", "ASK<", "SLOW<", "NOTE<", "SAY<"].iter().filter_map(|word| Some((text.rfind(word)?, *word))).max();
+    let newest = ["READ<", "RUN<", "BACK<", "ASK<", "BOTH<", "SLOW<", "NOTE<", "SAY<"].iter().filter_map(|word| Some((text.rfind(word)?, *word))).max();
     let has_tools = body["tools"].as_array().is_some_and(|tools| !tools.is_empty());
     let (mut block, mut delta, mut stop) =
         (json!({ "type": "text", "text": "" }), json!({ "type": "text_delta", "text": "All done." }), "end_turn");
@@ -68,7 +69,7 @@ async fn messages(State(sent): State<Sent>, Json(body): Json<Value>) -> Response
                 let note = json!({ "kind": parts[0], "title": parts[1], "note": parts[2], "said": parts[3] });
                 ("mcp__crewisle__remember", note)
             }
-            "ASK<" => {
+            "ASK<" | "BOTH<" => {
                 let options = json!([{ "label": "Red", "description": "r" }, { "label": "Blue", "description": "b" }]);
                 let question = json!({ "question": "Which color?", "header": "Color", "multiSelect": false, "options": options });
                 ("AskUserQuestion", json!({ "questions": [question] }))
@@ -89,14 +90,22 @@ async fn messages(State(sent): State<Sent>, Json(body): Json<Value>) -> Response
         "id": format!("msg_{}", Uuid::new_v4().simple()), "type": "message", "role": "assistant", "model": body["model"],
         "content": [], "stop_reason": null, "stop_sequence": null, "usage": usage,
     });
-    let events = [
-        json!({ "type": "message_start", "message": message }),
-        json!({ "type": "content_block_start", "index": 0, "content_block": block }),
-        json!({ "type": "content_block_delta", "index": 0, "delta": delta }),
-        json!({ "type": "content_block_stop", "index": 0 }),
-        json!({ "type": "message_delta", "delta": { "stop_reason": stop, "stop_sequence": null }, "usage": usage }),
-        json!({ "type": "message_stop" }),
-    ];
+    let mut blocks = vec![(block, delta)];
+    if let Some((at, _)) = newest.filter(|(_, word)| *word == "BOTH<" && stop == "tool_use") {
+        let path = json!({ "file_path": text[at + 5..].split('>').next() });
+        blocks.push((
+            json!({ "type": "tool_use", "id": format!("toolu_{}", Uuid::new_v4().simple()), "name": "Read", "input": {} }),
+            json!({ "type": "input_json_delta", "partial_json": path.to_string() }),
+        ));
+    }
+    let mut events = vec![json!({ "type": "message_start", "message": message })];
+    for (index, (block, delta)) in blocks.into_iter().enumerate() {
+        events.push(json!({ "type": "content_block_start", "index": index, "content_block": block }));
+        events.push(json!({ "type": "content_block_delta", "index": index, "delta": delta }));
+        events.push(json!({ "type": "content_block_stop", "index": index }));
+    }
+    events.push(json!({ "type": "message_delta", "delta": { "stop_reason": stop, "stop_sequence": null }, "usage": usage }));
+    events.push(json!({ "type": "message_stop" }));
     let stream: String =
         events.iter().map(|event| format!("event: {}\ndata: {event}\n\n", event["type"].as_str().unwrap())).collect();
     ([(CONTENT_TYPE, "text/event-stream")], stream).into_response()
@@ -415,6 +424,7 @@ fn trust(w: &World, id: &str) {
     w.until(id, "it asks or reports", || w.screen(id).contains("trust") || w.get(id).status != Status::Starting);
     if w.get(id).status == Status::Starting {
         assert!(runtime_refuses_text(w, id), "text must not answer the trust question");
+        w.until(id, "it is said that it asks", || w.get(id).question.is_some());
         w.press(id, "\x1b[B");
         w.press(id, "\r");
     }
@@ -429,8 +439,11 @@ fn questions_and_interruptions_wait_for_the_person() {
     w.until_status(&id, Status::WaitingInput);
     w.until(&id, "the question shows", || w.get(&id).activity.as_deref() == Some("Question: Which color?"));
     assert!(w.runtime.approvals().is_empty() && runtime_refuses_text(&w, &id));
+    assert_eq!(w.get(&id).question.as_deref(), Some("Question: Which color?"));
+    assert!(w.get(&id).waiting_since.is_some());
     w.press(&id, "\r");
     w.until_status(&id, Status::Completed);
+    assert_eq!((w.get(&id).question, w.get(&id).waiting_since), (None, None));
     let answered = "SELECT count(*) FROM agent_events WHERE summary = 'Answered: Which color?'";
     assert_eq!(w.db.lock().unwrap().query_row(answered, [], |row| row.get::<_, u32>(0)).unwrap(), 1);
 
@@ -439,6 +452,81 @@ fn questions_and_interruptions_wait_for_the_person() {
     w.press(&id, "\x1b");
     w.until_status(&id, Status::WaitingInput);
     assert_eq!(w.inferred(), ["agent.interrupted"]);
+    assert!(w.get(&id).waiting_since.is_none(), "it is ready for the next task and asks nothing");
+}
+
+#[test]
+#[ignore = "runs the real Claude Code"]
+fn a_question_that_is_closed_without_an_answer_is_over() {
+    let w = world(true);
+    let id = w.agent("a1", ExecutionMode::Shared);
+    for (keys, what) in [(&["\x1b"][..], "Esc"), (&["\x03", "\x03"], "Ctrl-C twice")] {
+        w.assign(&id, &format!("{what} ASK<>"));
+        w.until(&id, "it asks", || w.get(&id).question.is_some());
+        thread::sleep(Duration::from_millis(1500));
+        for key in keys {
+            w.runtime.type_keys(&id, key).unwrap();
+            thread::sleep(Duration::from_millis(200));
+        }
+        w.until(&id, "it is over", || w.get(&id).question.is_none());
+        assert_eq!(w.get(&id).activity.as_deref(), Some("Interrupted"));
+    }
+    w.sent_for(&id, "SAY<> Another task");
+    assert_eq!(w.inferred(), ["agent.interrupted", "agent.interrupted"]);
+}
+
+#[test]
+#[ignore = "runs the real Claude Code"]
+fn work_beside_a_question_does_not_hide_it() {
+    let w = world(true);
+    let id = w.agent("a1", ExecutionMode::Shared);
+    w.assign(&id, &format!("BOTH<{}>", w.project.join("a.txt").display()));
+    w.until(&id, "it has read", || w.events().iter().any(|event| event == "tool.finished Read: a.txt"));
+    let asks = || {
+        let agent = w.get(&id);
+        assert_eq!((agent.status, agent.question.as_deref()), (Status::WaitingInput, Some("Question: Which color?")));
+        assert_eq!(agent.activity, agent.question);
+        agent.waiting_since.unwrap()
+    };
+    let since = asks();
+    let session = w.runtime.session(&id).unwrap();
+    let helper = |hook: &str| {
+        let input = json!({ "command": "ls" });
+        let report = json!({ "hook_event_name": hook, "agent_id": "helper", "tool_name": "Bash", "tool_input": input });
+        w.runtime.report(&session, &report);
+    };
+    helper("PreToolUse");
+    helper("PostToolUse");
+    assert_eq!(asks(), since);
+    w.press(&id, "\r");
+    w.until_status(&id, Status::Completed);
+    assert!(w.get(&id).question.is_none());
+}
+
+#[test]
+#[ignore = "runs the real Claude Code"]
+fn work_beside_a_request_does_not_hide_it() {
+    let w = world(true);
+    let id = w.agent("a1", ExecutionMode::Shared);
+    w.assign(&id, "RUN<touch new.txt>");
+    let request = w.request(&id);
+    let session = w.runtime.session(&id).unwrap();
+    let report = |report: Value| drop(w.runtime.report(&session, &report));
+    report(json!({ "hook_event_name": "PostToolUse", "agent_id": "helper", "tool_name": "Glob", "tool_input": {} }));
+    let agent = w.get(&id);
+    assert_eq!((agent.status, agent.activity.as_deref()), (Status::WaitingApproval, Some("Command: touch new.txt")));
+    assert_eq!((agent.question, agent.waiting_since), (None, Some(request.created_at)));
+    w.runtime.decide(&request.id, true, Via::App).unwrap();
+    w.until_status(&id, Status::Completed);
+    assert!(w.get(&id).waiting_since.is_none());
+
+    // Claude Code says that it asks, and Crewisle knows of no request.
+    report(json!({ "hook_event_name": "Notification", "notification_type": "permission_prompt" }));
+    let agent = w.get(&id);
+    assert_eq!((agent.status, agent.question.as_deref()), (Status::WaitingApproval, Some("Asks for permission in the terminal")));
+    assert!(agent.waiting_since.is_some() && runtime_refuses_text(&w, &id));
+    report(json!({ "hook_event_name": "PreToolUse", "tool_name": "Glob", "tool_input": {} }));
+    assert_eq!((w.get(&id).status, w.get(&id).question), (Status::Running, None));
 }
 
 #[test]

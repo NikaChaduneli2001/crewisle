@@ -49,6 +49,8 @@ const ANSWER_SETTLES: Duration = Duration::from_millis(700);
 /// While it works, Claude Code redraws its terminal many times a second.
 const INTERRUPT_SETTLES: Duration = Duration::from_millis(2500);
 const INTERRUPT_QUIET: Duration = Duration::from_millis(1500);
+/// Ctrl-C closes a question of Claude Code when it is pressed again within this time.
+const CANCEL_AGAIN: Duration = Duration::from_millis(800);
 const STOP_LIMIT: Duration = Duration::from_secs(8);
 /// Both tools read a pasted text and the Return after it as separate events.
 const PASTE_SETTLES: Duration = Duration::from_millis(150);
@@ -114,8 +116,8 @@ struct Live {
     status: Status,
     /// The tool has reported in, so its prompt is open and typed text goes to it.
     ready: bool,
-    /// It asked something that only the terminal can answer.
-    question: bool,
+    /// What it waits with, apart from a permission request that is known here.
+    question: Option<Question>,
     ended: bool,
     last_report: Instant,
     last_key: Option<Instant>,
@@ -135,6 +137,76 @@ struct Live {
 struct Retry {
     at: Instant,
     error: String,
+}
+
+/// Something that is answered in the agent's terminal.
+struct Question {
+    text: String,
+    asked_at: String,
+    /// The agent's until it is answered.
+    status: Status,
+    /// The tool that asks, if it is one for that.
+    tool: Option<String>,
+    /// The next instruction is the answer. Anything else has the keyboard for itself.
+    in_prompt: bool,
+    /// The person has chosen something in it.
+    touched: bool,
+    /// When Ctrl-C was pressed last.
+    cancelled: Option<Instant>,
+}
+
+impl Question {
+    fn new(text: &str) -> Self {
+        Self {
+            text: text.into(),
+            asked_at: now(),
+            status: Status::WaitingInput,
+            tool: None,
+            in_prompt: false,
+            touched: false,
+            cancelled: None,
+        }
+    }
+
+    fn of_tool(tool: &str, text: &str) -> Self {
+        Self { tool: Some(tool.into()), ..Self::new(text) }
+    }
+
+    /// Whether a report means that it is answered. The agent's helpers, and other steps that it
+    /// began at the same time, go on beside an open question.
+    fn is_over(&self, hook: &str, tool: &str, of_helper: bool) -> bool {
+        match hook {
+            // A reminder about it.
+            "Notification" => false,
+            "SessionStart" | "PreToolUse" | "PermissionRequest" | "PermissionDenied" => {
+                !of_helper && (self.tool.is_none() || self.touched)
+            }
+            "PostToolUse" | "PostToolUseFailure" => {
+                !of_helper && (self.touched || self.tool.as_deref().is_none_or(|own| own == tool))
+            }
+            "UserPromptSubmit" => !of_helper,
+            _ => true,
+        }
+    }
+
+    /// Takes note of a key, and tells whether it closes the question without an answer. Claude
+    /// Code does not report that.
+    fn press(&mut self, keys: &str, at: Instant) -> bool {
+        self.touched |= chooses(keys);
+        let is_cancel = keys == "\x03";
+        let again = is_cancel && self.cancelled.is_some_and(|before| at.duration_since(before) < CANCEL_AGAIN);
+        self.cancelled = is_cancel.then_some(at);
+        // Before the prompt is open it ends the tool, and a form of an MCP server ends by itself.
+        (self.tool.is_some() || self.status == Status::WaitingApproval) && (keys == "\x1b" || again)
+    }
+}
+
+/// What keeps an agent waiting for the person.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wait {
+    /// When it is no permission request.
+    pub question: Option<String>,
+    pub since: String,
 }
 
 struct Pending {
@@ -317,6 +389,24 @@ impl Runtime {
         self.running(agent_id).is_some()
     }
 
+    /// The agents that wait for the person, by their ids. One that is only ready for its next
+    /// task does not.
+    pub fn waiting(&self) -> HashMap<String, Wait> {
+        let mut waiting = HashMap::new();
+        for approval in self.approvals() {
+            waiting.entry(approval.agent_id).or_insert(Wait { question: None, since: approval.created_at });
+        }
+        for (agent_id, session) in lock(&self.0.sessions).iter() {
+            let live = lock(&session.live);
+            let Some(question) = live.question.as_ref().filter(|_| !live.ended) else { continue };
+            let since = question.asked_at.clone();
+            let wait = waiting.entry(agent_id.clone()).or_insert(Wait { question: None, since: since.clone() });
+            wait.question = Some(question.text.clone());
+            wait.since = since.min(std::mem::take(&mut wait.since));
+        }
+        waiting
+    }
+
     pub fn is_retrying(&self, agent_id: &str) -> bool {
         self.running(agent_id).is_some_and(|session| lock(&session.live).retry.is_some())
     }
@@ -391,7 +481,7 @@ impl Runtime {
             live: Mutex::new(Live {
                 status: Status::Starting,
                 ready: false,
-                question: false,
+                question: None,
                 ended: false,
                 last_report: Instant::now(),
                 last_key: None,
@@ -419,12 +509,16 @@ impl Runtime {
         let runtime = self.clone();
         thread::spawn(move || {
             thread::sleep(SILENT_START);
+            let question = format!("{} has a question in the terminal", session.provider.tool());
             let silent = {
-                let live = lock(&session.live);
-                !live.ready && !live.ended
+                let mut live = lock(&session.live);
+                let silent = !live.ready && !live.ended;
+                if silent {
+                    live.question = Some(Question::new(&question));
+                }
+                silent
             };
             if silent {
-                let question = format!("{} has a question in the terminal", session.provider.tool());
                 runtime.update(&session, Status::WaitingInput, Some(&question));
                 runtime.event(&session, "agent.question", &question, false);
             }
@@ -508,14 +602,22 @@ impl Runtime {
         (self.0.notify)(event);
     }
 
+    /// While an agent waits for the person, what goes on beside that does not hide it.
     fn update(&self, session: &Session, status: Status, activity: Option<&str>) {
-        {
+        let waits = {
             let mut live = lock(&session.live);
             if live.ended {
                 return;
             }
-            live.status = status;
-        }
+            let asks = || live.question.as_ref().map(|question| (question.status, question.text.clone()));
+            let waits = if status == Status::Running { self.requested(session).or_else(asks) } else { None };
+            live.status = waits.as_ref().map_or(status, |(status, _)| *status);
+            waits
+        };
+        let (status, activity) = match &waits {
+            Some((status, activity)) => (*status, Some(activity.as_str())),
+            None => (status, activity),
+        };
         keep(store::set_status(&self.0.db, &session.agent_id, status, activity));
         self.changed(AGENTS_CHANGED);
     }
@@ -548,7 +650,14 @@ impl Runtime {
     /// which it tells no hook until something is written there.
     pub fn use_memory(&self, session: &Session, message: &Value) -> Option<Value> {
         if session.provider == Provider::Codex && message["method"] == "tools/list" {
-            let first = !std::mem::replace(&mut lock(&session.live).ready, true);
+            let first = {
+                let mut live = lock(&session.live);
+                let first = !std::mem::replace(&mut live.ready, true);
+                if first {
+                    live.question = None;
+                }
+                first
+            };
             if first {
                 self.update(session, Status::WaitingInput, Some("Ready for instructions"));
             }
@@ -653,8 +762,7 @@ impl Runtime {
         let first = {
             let mut live = lock(&session.live);
             live.last_report = Instant::now();
-            // A reminder about an open question does not answer it.
-            live.question &= hook == "Notification";
+            live.question.take_if(|question| question.is_over(hook, tool, of_helper));
             !std::mem::replace(&mut live.ready, true)
         };
         // Looking something up or noting it is no step of the work.
@@ -672,7 +780,11 @@ impl Runtime {
             "SessionStart" => {
                 // With an instruction the prompt follows at once. Without one, this is it. It
                 // takes a detour through a command, so work may already have been reported.
-                if !matches!(lock(&session.live).status, Status::Running | Status::WaitingApproval) {
+                let is_open = {
+                    let live = lock(&session.live);
+                    live.question.is_none() && !matches!(live.status, Status::Running | Status::WaitingApproval)
+                };
+                if is_open {
                     self.update(session, Status::WaitingInput, Some("Ready for instructions"));
                 }
                 return told.map_or(Reply::Received, |told| self.tell(told));
@@ -715,7 +827,7 @@ impl Runtime {
             }
             "PreToolUse" if describe::is_question(tool) => {
                 let question = describe::activity(tool, input, &session.cwd);
-                self.ask(session, &question);
+                self.ask(session, Question::of_tool(tool, &question));
                 self.event(session, "agent.question", &question, false);
             }
             "PreToolUse" if describe::is_question_aside(tool) => {
@@ -769,14 +881,16 @@ impl Runtime {
             "Notification" => match text("notification_type") {
                 // Sent when a prompt has been open for a while. Without a request here, the
                 // terminal has one that Crewisle took for answered.
-                "permission_prompt" if !self.has_request(session) && !lock(&session.live).question => {
-                    self.update(session, Status::WaitingApproval, Some("Asks for permission in the terminal"));
+                "permission_prompt" if !self.has_request(session) && lock(&session.live).question.is_none() => {
+                    let question = "Asks for permission in the terminal";
+                    self.ask(session, Question { status: Status::WaitingApproval, ..Question::new(question) });
+                    self.event(session, "agent.question", question, false);
                 }
                 "idle_prompt" if lock(&session.live).status == Status::Running => {
                     self.update(session, Status::WaitingInput, Some(text("message")));
                 }
                 "elicitation_dialog" => {
-                    self.ask(session, text("message"));
+                    self.ask(session, Question::new(text("message")));
                     self.event(session, "agent.question", text("message"), false);
                 }
                 _ => {}
@@ -789,7 +903,7 @@ impl Runtime {
                 let summary = if message.is_empty() { "Finished" } else { &message };
                 let asked = lock(&session.live).asked.take();
                 match &asked {
-                    Some(question) => self.update(session, Status::WaitingInput, Some(question)),
+                    Some(question) => self.ask(session, Question { in_prompt: true, ..Question::new(question) }),
                     None => self.update(session, Status::Completed, Some(summary)),
                 }
                 self.event(session, "agent.completed", summary, false);
@@ -864,16 +978,29 @@ impl Runtime {
         });
     }
 
-    fn ask(&self, session: &Session, question: &str) {
-        lock(&session.live).question = true;
-        self.update(session, Status::WaitingInput, Some(question));
+    fn ask(&self, session: &Session, mut question: Question) {
+        let (status, text) = (question.status, question.text.clone());
+        {
+            let mut live = lock(&session.live);
+            // A tool that asks is reported twice, and it waits since the first time.
+            if let Some(open) = live.question.take().filter(|open| open.text == text) {
+                question.asked_at = open.asked_at;
+            }
+            live.question = Some(question);
+        }
+        self.update(session, status, Some(&text));
+    }
+
+    /// Takes away the question that was asked then, if it is still open.
+    fn close_question(&self, session: &Session, asked_at: &str) -> bool {
+        lock(&session.live).question.take_if(|question| question.asked_at == asked_at).is_some()
     }
 
     fn request(&self, session: &Arc<Session>, tool: &str, payload: &Value) -> Reply {
         let input = &payload["tool_input"];
         if describe::is_question(tool) {
             // Allowing it from here would skip the question, so it stays in the terminal.
-            self.ask(session, &describe::activity(tool, input, &session.cwd));
+            self.ask(session, Question::of_tool(tool, &describe::activity(tool, input, &session.cwd)));
             return Reply::Received;
         }
         let described = describe::request(tool, input, &session.cwd);
@@ -930,6 +1057,13 @@ impl Runtime {
         lock(&self.0.approvals).iter().any(|pending| pending.session_id == session.id)
     }
 
+    /// What the first open request is for.
+    fn requested(&self, session: &Session) -> Option<(Status, String)> {
+        let approvals = lock(&self.0.approvals);
+        let pending = approvals.iter().find(|pending| pending.session_id == session.id)?;
+        Some((Status::WaitingApproval, describe::activity(&pending.approval.tool, &pending.input, &session.cwd)))
+    }
+
     fn settle(&self, approval: &Approval, status: &str, via: Option<Via>, inferred: bool) {
         keep(store::settle_approval(&self.0.db, &approval.id, status, via.map(Via::as_str)));
         if let Some(session) = self.session(&approval.agent_id) {
@@ -942,6 +1076,9 @@ impl Runtime {
             if !self.has_request(&session) {
                 // Rejecting in the terminal also ends the turn. Rejecting from here does not.
                 let stopped = status == "rejected" && via == Some(Via::Terminal);
+                if stopped {
+                    lock(&session.live).question = None;
+                }
                 let status = if stopped { Status::WaitingInput } else { Status::Running };
                 self.update(&session, status, None);
             }
@@ -980,17 +1117,19 @@ impl Runtime {
         let pressed = Instant::now();
         // A terminal also reports things by itself, such as that it has the focus.
         let is_text = keys.starts_with(PASTE_START) || keys.starts_with(|c: char| !c.is_control());
-        let (status, given_up) = {
+        let (status, question, given_up) = {
             let mut live = lock(&session.live);
             live.last_key = Some(pressed);
+            let question = live.question.as_mut().map(|question| (question.press(keys, pressed), question.asked_at.clone()));
+            let in_prompt = live.question.as_ref().is_none_or(|question| question.in_prompt);
             if matches!(keys, "\r" | "\x03" | "\x15") {
                 live.draft = false;
-            } else if is_text && !live.question && live.status != Status::WaitingApproval {
+            } else if is_text && in_prompt && live.status != Status::WaitingApproval {
                 live.draft = true;
             }
             // The person takes over.
             let given_up = if is_text || matches!(keys, "\x1b" | "\x03") { live.retry.take() } else { None };
-            (live.status, given_up)
+            (live.status, question, given_up)
         };
         session.terminal.write(keys.as_bytes())?;
         if let Some(retry) = given_up {
@@ -1001,16 +1140,26 @@ impl Runtime {
             return Ok(());
         }
 
-        let chooses = keys == "\r" || (keys.len() == 1 && keys.as_bytes()[0].is_ascii_digit());
         let interrupts = matches!(keys, "\x1b" | "\x03");
         let runtime = self.clone();
-        if status == Status::WaitingApproval && chooses {
+        if status == Status::WaitingApproval && chooses(keys) {
             let open = lock(&self.0.approvals).iter().find(|it| it.session_id == session.id).map(|it| it.approval.id.clone());
-            let Some(approval_id) = open else { return Ok(()) };
             thread::spawn(move || {
                 thread::sleep(ANSWER_SETTLES);
-                if let Some(pending) = runtime.take_request(|pending| pending.approval.id == approval_id) {
-                    runtime.settle(&pending.approval, "approved", Some(Via::Terminal), true);
+                if let Some(approval_id) = open {
+                    if let Some(pending) = runtime.take_request(|pending| pending.approval.id == approval_id) {
+                        runtime.settle(&pending.approval, "approved", Some(Via::Terminal), true);
+                    }
+                } else if question.is_some_and(|(_, asked_at)| runtime.close_question(&session, &asked_at)) {
+                    runtime.update(&session, Status::Running, Some("Working"));
+                }
+            });
+        } else if let Some((true, asked_at)) = question {
+            thread::spawn(move || {
+                thread::sleep(ANSWER_SETTLES);
+                if runtime.close_question(&session, &asked_at) {
+                    runtime.update(&session, Status::WaitingInput, Some("Interrupted"));
+                    runtime.event(&session, "agent.interrupted", "Interrupted in the terminal", true);
                 }
             });
         } else if status == Status::Running && interrupts {
@@ -1064,7 +1213,8 @@ impl Runtime {
         let session = self.running(agent_id).ok_or_else(not_running)?;
         let busy = {
             let live = lock(&session.live);
-            !live.ready || live.question || live.status == Status::WaitingApproval
+            let asks = live.question.as_ref().is_some_and(|question| !question.in_prompt);
+            !live.ready || asks || live.status == Status::WaitingApproval
         };
         if busy {
             let name = session.provider.name();
@@ -1072,6 +1222,11 @@ impl Runtime {
         }
         Ok(session)
     }
+}
+
+/// Whether a key picks an answer in Claude Code's own prompts.
+fn chooses(keys: &str) -> bool {
+    keys == "\r" || (keys.len() == 1 && keys.as_bytes()[0].is_ascii_digit())
 }
 
 fn paste(session: &Session, text: &str) -> AppResult<()> {

@@ -9,7 +9,7 @@ import { AgentsPage } from "../agents/AgentsPage";
 type Edit = (text: string) => void;
 
 // These draw with sizes, which only a real browser has.
-vi.mock("../terminal/TerminalView", () => ({ TerminalView: () => <input aria-label="Conversation in the terminal" /> }));
+vi.mock("../terminal/TerminalView", () => ({ TerminalView: () => <textarea aria-label="Conversation in the terminal" /> }));
 vi.mock("../terminal/ShellView", () => ({
   ShellView: ({ onSettled }: { onSettled: () => void }) => (
     <button type="button" onClick={onSettled}>
@@ -64,6 +64,29 @@ test("the island tells what changed, and leads there", async () => {
   await screen.findByText("src/b.ts: new, marked");
   await press("Only changes");
   await screen.findByText("src/b.ts: old → new, unified");
+});
+
+test("a question is seen beside the code too, and leads to where it is answered", async () => {
+  await openAgent();
+  const ask = async (question: string | null) => {
+    const status = question ? "waiting_input" : "running";
+    backend.agents = backend.agents.map((it) => ({ ...it, status, question }));
+    await act(() => emit("agents:changed"));
+  };
+  await ask("Question: Which color?");
+  expect(screen.queryByRole("status")).toBeNull();
+  for (const tab of [/^Changes/, /^Code/]) {
+    await press(tab);
+    within(await screen.findByRole("status")).getByText("Question: Which color?");
+  }
+  await press("Answer");
+  expect(await isPressed("Conversation")).toBe(true);
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Conversation in the terminal")));
+
+  await press(/^Changes/);
+  await screen.findByRole("status");
+  await ask(null);
+  await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
 });
 
 test("the changes follow the agent's work", async () => {

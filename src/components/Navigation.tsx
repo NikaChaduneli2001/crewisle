@@ -1,6 +1,6 @@
 import { Activity, Bot, Brain, CircleUser, Folder, Settings, type LucideIcon } from "lucide-react";
 import { useLive } from "../hooks/useLive";
-import { listApprovals, listMemory } from "../services/backend";
+import { listAgents, listApprovals, listMemory } from "../services/backend";
 import { PAGES, useNavigation, type Page } from "../store/navigation";
 
 const ITEMS: Record<Page, { label: string; icon: LucideIcon }> = {
@@ -12,23 +12,29 @@ const ITEMS: Record<Page, { label: string; icon: LucideIcon }> = {
   settings: { label: "Settings", icon: Settings },
 };
 
+/** A number, so that nothing is drawn again while agents work and it stays the same. */
+const countQuestions = async () => (await listAgents()).filter((agent) => agent.question).length;
+
 /** The pages, at the top right of the window. A dot is on what waits for you. */
 export function Navigation() {
   const { page, open } = useNavigation();
-  const waiting = useLive(listApprovals, "approvals:changed").data?.length ?? 0;
+  const requests = useLive(listApprovals, "approvals:changed").data?.length ?? 0;
+  const questions = useLive(countQuestions, "agents:changed").data ?? 0;
   const memory = useLive(listMemory, "memory:changed").data ?? [];
   // What came up only once may never come up again, so it does not call for attention.
   const guesses = memory.filter((entry) => entry.status === "suggested" && entry.seen > 1).length;
-  const badges: Partial<Record<Page, { count: number; meaning: string }>> = {
-    agents: { count: waiting, meaning: "waiting for approval" },
-    memory: { count: guesses, meaning: "to confirm" },
+  const badges: Partial<Record<Page, string[]>> = {
+    agents: [
+      ...(requests ? [`${requests} waiting for approval`] : []),
+      ...(questions ? [questions === 1 ? "1 question" : `${questions} questions`] : []),
+    ],
+    memory: guesses ? [`${guesses} to confirm`] : [],
   };
   return (
     <nav aria-label="Pages" className="absolute top-2.5 right-4 z-10 flex">
       {PAGES.map((id, index) => {
         const { label, icon: Icon } = ITEMS[id];
-        const badge = badges[id];
-        const news = badge && badge.count > 0 ? `${badge.count} ${badge.meaning}` : undefined;
+        const news = badges[id]?.join(", ");
         return (
           <button
             key={id}

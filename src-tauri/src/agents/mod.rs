@@ -19,7 +19,7 @@ use tauri::{
 };
 use uuid::Uuid;
 
-pub use runtime::{Approval, Reply, Runtime, Session, Via};
+pub use runtime::{Approval, Reply, Runtime, Session, Via, Wait};
 pub use store::{Agent, Status};
 
 use crate::{
@@ -147,11 +147,15 @@ fn remove(db: &Database, runtime: &Runtime, id: &str, keep_files: bool) -> AppRe
 
 pub fn list(db: &Database, runtime: &Runtime) -> AppResult<Vec<Agent>> {
     let mut agents = store::list(db)?;
+    let mut waiting = runtime.waiting();
     for agent in &mut agents {
         let started_with = runtime.started_with(&agent.id);
         agent.connected = started_with.is_some();
         agent.choice_waits = started_with.is_some_and(|(model, effort)| model != agent.model || effort != agent.effort);
         agent.retrying = runtime.is_retrying(&agent.id);
+        if let Some(wait) = waiting.remove(&agent.id) {
+            (agent.question, agent.waiting_since) = (wait.question, Some(wait.since));
+        }
     }
     Ok(agents)
 }

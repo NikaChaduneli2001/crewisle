@@ -45,6 +45,8 @@ struct Notice: Decodable, Sendable {
     let text: String
     /// The agent waits for an answer.
     let isRequest: Bool
+    /// And has done so for a while.
+    let isReminder: Bool
 }
 
 @MainActor final class Notices: NSObject, UNUserNotificationCenterDelegate {
@@ -86,9 +88,10 @@ struct Notice: Decodable, Sendable {
         }
     }
 
-    /// Whoever looks at the app sees it there, and the island already shows a request.
+    /// Whoever looks at the app sees it there, and the island already shows a request. Neither
+    /// was enough if it still waits.
     func post(_ notice: Notice) {
-        guard !NSApp.isActive, !(notice.isRequest && IslandPanel.isUp) else { return }
+        guard notice.isReminder || !(NSApp.isActive || notice.isRequest && IslandPanel.isUp) else { return }
         let content = UNMutableNotificationContent()
         content.title = notice.title
         content.subtitle = notice.project
@@ -100,6 +103,14 @@ struct Notice: Decodable, Sendable {
 
     func withdraw(_ agent: String) {
         center.removeDeliveredNotifications(withIdentifiers: [agent])
+    }
+
+    /// With the app in front macOS shows only what is let through here, which can only be a reminder.
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+        withCompletionHandler show: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        show([.banner, .list, .sound])
     }
 
     nonisolated func userNotificationCenter(

@@ -6,6 +6,7 @@ import { startOn, account, agent, backend, limit, project, useBackend } from "..
 import type { Approval } from "../../types";
 import { useNavigation } from "../../store/navigation";
 import { AgentsPage } from "./AgentsPage";
+import { waited } from "./AgentStatus";
 import { explain, suggestName } from "../tasks/NewTask";
 
 // xterm.js needs a real browser. The app itself is what shows that it works.
@@ -170,6 +171,30 @@ test("a request is answered beside the terminal and leaves when it is settled", 
   expect(screen.queryByText("rm -rf build")).toBeNull();
   screen.getByText("live terminal");
   screen.getByLabelText("Task");
+});
+
+test("a question comes first and says how long it waits, unlike an agent that is only ready", async () => {
+  const since = new Date(Date.now() - 3.5 * 60_000).toISOString();
+  const question = "Question: Which color?";
+  backend.agents = [
+    agent("Busy", { status: "running" }),
+    agent("Ready", { status: "waiting_input", activity: "Ready for instructions" }),
+    agent("Asks", { status: "waiting_input", activity: question, question, waitingSince: since }),
+  ];
+  render(<AgentsPage />);
+  await screen.findByText("Has a question, 3 min");
+  const rows = screen.getAllByRole("button", { name: /Work$/ }).map((row) => row.textContent);
+  expect(rows.map((row) => /^(Asks|Ready|Busy)/.exec(row ?? "")?.[0])).toEqual(["Asks", "Ready", "Busy"]);
+  expect(rows[0]).toContain(question);
+  expect(rows[1]).toMatch(/Waiting for input/);
+});
+
+test("the time of waiting is told from the first full minute on", () => {
+  const at = (time: string) => Date.parse(`2026-01-01T${time}Z`);
+  const since = "2026-01-01T10:00:00.000Z";
+  expect(waited(since, at("10:00:59"))).toBeUndefined();
+  expect(waited(since, at("10:01:00"))).toBe("1 min");
+  expect(waited(since, at("11:05:30"))).toBe("1 h 5 min");
 });
 
 test("requests come before the agents, and one of several says how many follow", async () => {

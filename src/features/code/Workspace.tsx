@@ -1,6 +1,6 @@
 import { Columns2, Rows2, SquareTerminal } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Choice, Segments } from "../../components/Controls";
+import { Button, Choice, Segments } from "../../components/Controls";
 import { Notice } from "../../components/Notice";
 import { useCommand } from "../../hooks/useCommand";
 import { useUnsaved } from "../../store/edits";
@@ -53,6 +53,12 @@ export function Workspace({ agent, tab, onTab, changes, children }: Props) {
   const hideShell = useCallback(() => showShell(agent.id, false), [agent.id]);
 
   useCommand("j", toggleShell);
+
+  const answer = () => {
+    onTab("conversation");
+    // It takes the focus once it is in sight.
+    setTimeout(() => conversation.current?.querySelector<HTMLElement>("textarea")?.focus());
+  };
 
   const open = (tab: Tab) => (path: string) => {
     setChosen(path);
@@ -117,6 +123,20 @@ export function Workspace({ agent, tab, onTab, changes, children }: Props) {
           Terminal
         </button>
       </div>
+      {!isTalking && agent.question && (
+        <div
+          role="status"
+          className="mb-3 flex shrink-0 items-center justify-between gap-6 rounded-2xl bg-waiting/10 py-2.5 pr-2.5 pl-4"
+        >
+          <p className="min-w-0">
+            <span className="line-clamp-2 break-words text-waiting select-text">{agent.question}</span>
+            <span className="block text-muted">{agent.name} waits for your answer in the conversation.</span>
+          </p>
+          <Button primary onClick={answer}>
+            Answer
+          </Button>
+        </div>
+      )}
       <div className="relative min-h-0 flex-1">
         {/* Out of sight and not gone, so that the agent's terminal keeps its size. */}
         <div

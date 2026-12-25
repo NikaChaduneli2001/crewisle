@@ -34,7 +34,7 @@ import { useChanges } from "../code/useChanges";
 import { Workspace, type Tab } from "../code/Workspace";
 import { Composer } from "../tasks/Composer";
 import { TerminalView } from "../terminal/TerminalView";
-import { STATUS_LABELS, STATUS_TONES } from "./AgentStatus";
+import { STATUS_TONES, StatusText } from "./AgentStatus";
 import { EffortChoice, ModelChoice } from "./ModelChoice";
 import { runsOn, useModels } from "./models";
 
@@ -130,7 +130,9 @@ export function AgentView({ agent, onClose }: { agent: Agent; onClose: () => voi
               ) : (
                 <h1 className="truncate font-round text-[20px]/7 font-semibold">{agent.name}</h1>
               )}
-              <span className={`shrink-0 ${STATUS_TONES[agent.status]}`}>{STATUS_LABELS[agent.status]}</span>
+              <span className={`shrink-0 ${STATUS_TONES[agent.status]}`}>
+                <StatusText agent={agent} />
+              </span>
             </div>
             {agent.task && <p className="truncate text-muted">{agent.task}</p>}
           </div>
@@ -220,7 +222,7 @@ export function AgentView({ agent, onClose }: { agent: Agent; onClose: () => voi
           )}
         </Workspace>
       </div>
-      <Sky warm={!!request} />
+      <Sky warm={!!agent.waitingSince} />
       {/* The island has room of its own for one line, and grows over the terminal while a task is
           written, so that the terminal does not change its size each time. A request does get the
           room it needs. */}

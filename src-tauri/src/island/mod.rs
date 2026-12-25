@@ -38,6 +38,7 @@ struct Snapshot {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ShownAgent {
     id: String,
     name: String,
@@ -47,6 +48,9 @@ struct ShownAgent {
     task: Option<String>,
     activity: Option<String>,
     status: Status,
+    /// What it asks in its terminal, which the panel leads to.
+    question: Option<String>,
+    waiting_since: Option<String>,
     requests: Vec<ShownRequest>,
 }
 
@@ -116,6 +120,8 @@ fn snapshot(shows: Island, agents: Vec<Agent>, approvals: Vec<Approval>) -> Snap
             task: agent.task,
             activity: agent.activity,
             status: agent.status,
+            question: agent.question,
+            waiting_since: agent.waiting_since,
         })
         .collect();
     Snapshot { shows, agents }
@@ -181,6 +187,8 @@ mod tests {
             connected,
             choice_waits: false,
             retrying: false,
+            question: None,
+            waiting_since: None,
         }
     }
 
@@ -198,11 +206,15 @@ mod tests {
 
     #[test]
     fn each_request_is_shown_with_its_own_agent() {
-        let agents = vec![agent("one", true), agent("two", true), agent("gone", false)];
+        let mut agents = vec![agent("one", true), agent("two", true), agent("gone", false)];
+        agents[0].question = Some("Which color?".into());
+        agents[0].waiting_since = Some("2026-01-01T10:00:00.000Z".into());
         let long = "ა".repeat(5000);
         let shown = snapshot(Island::Minimized, agents, vec![approval("r", "two", &long)]);
         assert_eq!(shown.agents.iter().map(|agent| agent.id.as_str()).collect::<Vec<_>>(), ["one", "two"]);
-        assert_eq!(serde_json::to_value(&shown).unwrap()["agents"][0]["provider"], "codex");
+        let first = &serde_json::to_value(&shown).unwrap()["agents"][0];
+        assert_eq!((&first["provider"], &first["question"]), (&"codex".into(), &"Which color?".into()));
+        assert_eq!(first["waitingSince"], "2026-01-01T10:00:00.000Z");
         assert!(shown.agents[0].requests.is_empty());
         assert_eq!(shown.agents[1].requests[0].id, "r");
         assert_eq!(shown.agents[1].requests[0].detail.chars().count(), DETAIL + 1);

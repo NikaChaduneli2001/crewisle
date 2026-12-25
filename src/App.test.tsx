@@ -1,5 +1,5 @@
 import { emit } from "@tauri-apps/api/event";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test } from "vitest";
 import { App } from "./App";
@@ -101,6 +101,26 @@ test("events are grouped by day in the order given", () => {
     event(1, "2026-01-02T12:00:00.000Z"),
   ]);
   expect(groups.map((group) => group.items.map(({ id }) => id))).toEqual([[3, 2], [1]]);
+});
+
+test("a dot on the agents tells of requests and of questions", async () => {
+  const createdAt = "2026-01-01T10:00:00.000Z";
+  backend.agents = [agent("Backend"), agent("Tests", { status: "waiting_input", activity: "Ready for instructions" })];
+  startOn("projects");
+  render(<App />);
+  await screen.findByRole("heading", { name: "Projects", level: 1 });
+  const dot = (name: string) => within(screen.getByRole("button", { name: "Agents" })).findByRole("img", { name });
+  expect(within(screen.getByRole("button", { name: "Agents" })).queryByRole("img")).toBeNull();
+  backend.agents = backend.agents.map((it) => ({ ...it, question: "Which color?", waitingSince: createdAt }));
+  await act(() => emit("agents:changed"));
+  await dot("2 questions");
+  backend.agents = [agent("Backend"), agent("Tests", { question: "Which color?" })];
+  backend.approvals = [{ id: "r", agentId: "Backend", tool: "Bash", title: "Run a command", detail: "ls", reason: null, createdAt }];
+  await act(async () => {
+    await emit("agents:changed");
+    await emit("approvals:changed");
+  });
+  await dot("1 waiting for approval, 1 question");
 });
 
 test("an agent picked in the island opens in the window", async () => {

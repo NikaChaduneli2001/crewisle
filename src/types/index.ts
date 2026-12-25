@@ -209,6 +209,10 @@ export interface Agent {
   choiceWaits: boolean;
   /** Its connection was lost, and it is told to go on in a moment. */
   retrying: boolean;
+  /** What it asks in its terminal, which is no permission request. */
+  question: string | null;
+  /** Since when it waits for the person, with a question or a permission request. */
+  waitingSince: string | null;
 }
 
 /** A copy of a picture or file that waits to be sent with a task. */

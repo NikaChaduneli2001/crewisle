@@ -406,6 +406,8 @@ fn a_question_of_codex_in_passing_waits_for_the_person() {
     told(&w, &id, "ASK<Which color?>");
     w.until_status(&id, Status::WaitingInput);
     assert_eq!(w.get(&id).activity.as_deref(), Some("Question: Which color?"));
+    assert_eq!(w.get(&id).question, w.get(&id).activity);
     told(&w, &id, "Blue SAY<>");
     w.until_status(&id, Status::Completed);
+    assert!(w.get(&id).question.is_none() && w.get(&id).waiting_since.is_none());
 }

@@ -68,13 +68,12 @@ import SwiftUI
         noteFinished(all)
         self.all = all
         let next = shown(all)
-        let known = Set(snapshot.waiting.flatMap(\.requests).map(\.id))
-        let hasNew = next.waiting.flatMap(\.requests).contains { !known.contains($0.id) }
+        let hasNew = !next.asked.isSubset(of: snapshot.asked)
         snapshot = next
         stayQuick(!all.agents.isEmpty)
         panel?.model.update(next)
         refresh()
-        // In front of the app itself the request is already on the screen.
+        // In front of the app itself it is already on the screen.
         if hasNew, !(isWindowOpen && NSApp.isActive) { panel?.model.announceRequests() }
     }
 

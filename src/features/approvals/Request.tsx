@@ -6,6 +6,7 @@ import { useAction } from "../../hooks/useAction";
 import { decideApproval } from "../../services/backend";
 import { useNavigation } from "../../store/navigation";
 import type { Agent, Approval } from "../../types";
+import { useWaited } from "../agents/AgentStatus";
 
 const SETTLE = 600;
 
@@ -40,6 +41,7 @@ function useDecision(approval: Approval) {
 export function RequestRow({ approval, agent }: { approval: Approval; agent: Agent }) {
   const openAgent = useNavigation((navigation) => navigation.openAgent);
   const { buttons, problem } = useDecision(approval);
+  const time = useWaited(approval.createdAt);
   return (
     <div role="group" aria-label={approval.title} className="flex items-start gap-4 px-1.5 py-4">
       <span className="grid h-7 w-8 shrink-0 place-items-center">
@@ -50,6 +52,7 @@ export function RequestRow({ approval, agent }: { approval: Approval; agent: Age
         <button type="button" onClick={() => openAgent(agent.id)} className="text-waiting hover:text-ink">
           {agent.name} in {agent.projectName}
         </button>
+        {time && <span className="ml-3 text-faint">Waits {time}</span>}
         {approval.reason && <span className="ml-3 text-muted">{approval.reason}</span>}
         {approval.detail && (
           <pre className="mt-1.5 max-h-32 overflow-auto font-mono text-[12.5px] break-words whitespace-pre-wrap text-muted select-text">

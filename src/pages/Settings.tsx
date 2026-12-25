@@ -25,7 +25,7 @@ const LEARNED = [
 ] as const;
 
 const NOTICES = [
-  ["notifyNeedsYou", "An agent needs you", "It asks for approval or has a question. While the island is there, the island shows it instead."],
+  ["notifyNeedsYou", "An agent needs you", "It asks for approval or has a question. While the island is there, the island shows it instead. After 5 minutes without an answer you are reminded once, with a sound."],
   ["notifyDone", "An agent is done", undefined],
   ["notifyFailed", "An agent has stopped with an error", undefined],
 ] as const;

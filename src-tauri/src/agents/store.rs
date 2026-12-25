@@ -94,6 +94,10 @@ pub struct Agent {
     pub choice_waits: bool,
     /// It lost its connection and is told to go on in a moment. From the runtime too.
     pub retrying: bool,
+    /// What it asks in its terminal, which is no permission request. From there as well.
+    pub question: Option<String>,
+    /// Since when it waits for the person, with a question or a permission request.
+    pub waiting_since: Option<String>,
 }
 
 const SELECT: &str = "SELECT a.id, a.name, a.project_id, p.name, p.path, a.account_id, c.name, c.config_dir,
@@ -138,6 +142,8 @@ fn from_row(row: &Row) -> rusqlite::Result<Agent> {
         connected: false,
         choice_waits: false,
         retrying: false,
+        question: None,
+        waiting_since: None,
     })
 }
 

@@ -13,7 +13,15 @@ struct Snapshot: Decodable, Equatable {
 
     private enum CodingKeys: CodingKey { case shows, agents }
 
-    var waiting: [Agent] { agents.filter { !$0.requests.isEmpty } }
+    /// Those that wait for the person.
+    var waiting: [Agent] { agents.filter(\.isWaiting) }
+
+    /// Everything that waits for an answer, to tell what is new.
+    var asked: Set<String> {
+        Set(waiting.flatMap { agent in
+            agent.requests.map(\.id) + (agent.question.map { ["\(agent.id) \(agent.waitingSince ?? "") \($0)"] } ?? [])
+        })
+    }
 
     var done: [Agent] { agents.filter { finished.contains($0.id) } }
 
@@ -39,10 +47,16 @@ struct Agent: Decodable, Equatable, Identifiable {
     let task: String?
     let activity: String?
     let status: Status
+    /// What it asks in its terminal, where it is also answered.
+    let question: String?
+    let waitingSince: String?
     let requests: [Request]
 
+    var isWaiting: Bool { !requests.isEmpty || question != nil }
+    var label: String { question != nil && requests.isEmpty ? "Has a question" : status.label }
+
     var mood: Mascot.Mood {
-        if !requests.isEmpty { return .waiting }
+        if isWaiting { return .waiting }
         if status.isWorking { return .working }
         return status == .waitingInput || status == .waitingApproval ? .idle : .sleeping
     }
@@ -171,7 +185,8 @@ enum Action: Int32 {
         if wasRead, !snapshot.finished.isEmpty { act(.seen, "") }
     }
 
-    /// A request that nobody looks at closes again. The pill stays yellow until it is answered.
+    /// A request or question that nobody looks at closes again. The pill stays yellow until it
+    /// is answered.
     func announceRequests() {
         guard form == .pill else { return }
         open(.requests)

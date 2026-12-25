@@ -36,7 +36,7 @@ struct IslandView: View {
             if isOpen {
                 AgentList(model: model).transition(.opacity)
             } else if let first = model.snapshot.waiting.first {
-                Lookout(agent: first, others: model.snapshot.waiting.count - 1)
+                Lookout(first: first, agents: model.snapshot.waiting)
                     .onTapGesture { model.open(.full) }
                     .transition(.opacity)
             } else if model.celebrates {
@@ -121,13 +121,19 @@ private struct DoneCard: View {
 
 /// Under the closed island while something needs an answer. The character has come down here.
 private struct Lookout: View {
-    let agent: Agent
-    let others: Int
+    let first: Agent
+    let agents: [Agent]
+
+    private var text: String {
+        if agents.count == 1 { return first.requests.isEmpty ? "\(first.name) has a question" : "\(first.name) needs your OK" }
+        let what = agents.allSatisfy { $0.question == nil } ? "need your OK" : "wait for you"
+        return "\(first.name) and \(agents.count - 1) more \(what)"
+    }
 
     var body: some View {
         HStack(spacing: 6) {
             MascotSpot.view(rank: 1)
-            Text(others > 0 ? "\(agent.name) and \(others) more need your OK" : "\(agent.name) needs your OK")
+            Text(text)
                 .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.ink).lineLimit(1)
         }
         .frame(maxWidth: 270)
@@ -192,7 +198,9 @@ private struct Header: View {
     }
 
     private var summary: String {
-        if waiting > 0 { return "\(waiting) to approve" }
+        let questions = model.snapshot.waiting.filter { $0.requests.isEmpty }.count
+        if questions > 0, questions == waiting { return questions == 1 ? "1 question" : "\(questions) questions" }
+        if waiting > 0 { return questions == 0 ? "\(waiting) to approve" : "\(waiting) wait for you" }
         if !model.snapshot.done.isEmpty { return "\(model.snapshot.done.count) done" }
         return count == 0 ? "No agents" : count == 1 ? "1 agent" : "\(count) agents"
     }
@@ -207,10 +215,10 @@ private struct AgentList: View {
         let finished = model.snapshot.finished
         let shown = switch model.form {
         case .requests: model.snapshot.waiting
-        case .finished: model.snapshot.agents.filter { !$0.requests.isEmpty || finished.contains($0.id) }
+        case .finished: model.snapshot.agents.filter { $0.isWaiting || finished.contains($0.id) }
         case .pill, .full: model.snapshot.agents
         }
-        let place = { (agent: Agent) in !agent.requests.isEmpty ? 0 : finished.contains(agent.id) ? 1 : 2 }
+        let place = { (agent: Agent) in agent.isWaiting ? 0 : finished.contains(agent.id) ? 1 : 2 }
         return Dictionary(grouping: shown, by: \.project)
             .map { (project: $0.key, agents: $0.value.sorted { (place($0), $0.name) < (place($1), $1.name) }) }
             .sorted { (place($0.agents[0]), $0.project) < (place($1.agents[0]), $1.project) }
@@ -272,11 +280,15 @@ private struct AgentRow: View {
                             Text(agent.account).foregroundStyle(Color.faint)
                             Spacer(minLength: 8)
                             Circle().fill(agent.status.color).frame(width: 6, height: 6)
-                            Text(agent.status.label).foregroundStyle(agent.status.color).layoutPriority(1)
+                            HStack(spacing: 0) {
+                                Text(agent.label)
+                                if let since = agent.waitingSince { WaitingTime(since: since) }
+                            }
+                            .foregroundStyle(agent.status.color).layoutPriority(1)
                         }
                         .padding(.trailing, canHide ? 24 : 0)
                         if let task = agent.task { Text(task).foregroundStyle(Color.muted) }
-                        if let activity = agent.activity, agent.requests.isEmpty {
+                        if let activity = agent.activity, !agent.isWaiting {
                             Text(activity).foregroundStyle(lines > 1 ? Color.muted : Color.faint).lineLimit(lines)
                                 .multilineTextAlignment(.leading)
                         }
@@ -288,6 +300,9 @@ private struct AgentRow: View {
             .buttonStyle(.plain)
             .accessibilityHint("Opens its terminal")
             ForEach(agent.requests) { RequestCard(request: $0, agentName: agent.name, act: act) }
+            if let question = agent.question {
+                QuestionCard(question: question, agentName: agent.name) { act(.openAgent, agent.id) }
+            }
         }
         .padding(.horizontal, 8).padding(.vertical, 7)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(background))
@@ -316,7 +331,7 @@ private struct AgentRow: View {
     }
 
     private var background: Color {
-        if !agent.requests.isEmpty { return .waiting.opacity(0.1) }
+        if agent.isWaiting { return .waiting.opacity(0.1) }
         if isNews { return .running.opacity(isHovered ? 0.2 : 0.12) }
         return .white.opacity(isHovered ? 0.07 : 0)
     }
@@ -356,6 +371,56 @@ private struct HideButton: View {
     }
 }
 
+/// How long an agent has waited for the person, from the first full minute on.
+private struct WaitingTime: View {
+    let since: String
+
+    var body: some View {
+        if let start = try? Date(since, strategy: Self.format) {
+            TimelineView(.periodic(from: start, by: 60)) { context in
+                // The first turn of a timeline can be a moment too early for its minute.
+                let minutes = Int((context.date.timeIntervalSince(start) + 1) / 60)
+                if minutes > 0 { Text(minutes < 60 ? ", \(minutes) min" : ", \(minutes / 60) h \(minutes % 60) min") }
+            }
+        }
+    }
+
+    private static let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+}
+
+/// Something that is answered in the agent's terminal, to which this leads.
+private struct QuestionCard: View {
+    let question: String
+    let agentName: String
+    let open: () -> Void
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 12) {
+            Text(question).fontWeight(.medium).foregroundStyle(Color.waiting).lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+            CardButton(title: "Answer in the terminal", foreground: .canvas, background: .ink, press: open)
+                .accessibilityLabel("Answer \(agentName) in the terminal")
+        }
+    }
+}
+
+private struct CardButton: View {
+    let title: String
+    let foreground: Color
+    let background: Color
+    let press: () -> Void
+
+    var body: some View {
+        Button(action: press) {
+            Text(title).fontWeight(.medium).foregroundStyle(foreground).lineLimit(1).fixedSize()
+                .padding(.horizontal, 13).frame(height: 26)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(background))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 private struct RequestCard: View {
     let request: Request
     let agentName: String
@@ -392,15 +457,10 @@ private struct RequestCard: View {
     }
 
     private func answer(_ title: String, _ action: Action, foreground: Color, background: Color) -> some View {
-        Button {
+        CardButton(title: title, foreground: foreground, background: background) {
             isSent = true
             act(action, request.id)
-        } label: {
-            Text(title).fontWeight(.medium).foregroundStyle(foreground)
-                .padding(.horizontal, 13).frame(height: 26)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(background))
         }
-        .buttonStyle(.plain)
         .opacity(isArmed && !isSent ? 1 : 0.5)
         .allowsHitTesting(isArmed && !isSent)
         .accessibilityLabel("\(title) for \(agentName): \(request.title)")
