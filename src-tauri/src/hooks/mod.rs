@@ -35,7 +35,7 @@ pub fn serve(runtime: Runtime) -> AppResult<u16> {
     let port = listener.local_addr()?.port();
     let routes = Router::new()
         .route("/hooks/{session}", post(receive))
-        .route("/memory/{session}", post(use_memory))
+        .route("/memory/{session}", post(use_tools))
         .route("/status/{session}", post(status))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(runtime);
@@ -52,16 +52,18 @@ fn sender(runtime: &Runtime, session: &str, headers: &HeaderMap) -> Option<Arc<S
     runtime.authenticate(session, token)
 }
 
-async fn use_memory(
+async fn use_tools(
     State(runtime): State<Runtime>,
     UrlPath(session): UrlPath<String>,
     headers: HeaderMap,
     Json(message): Json<Value>,
 ) -> Response {
     let Some(session) = sender(&runtime, &session, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
-    match runtime.use_memory(&session, &message) {
-        Some(reply) => Json(reply).into_response(),
-        None => StatusCode::ACCEPTED.into_response(),
+    // One of them starts another agent, which takes a moment.
+    match tauri::async_runtime::spawn_blocking(move || runtime.use_tools(&session, &message)).await {
+        Ok(Some(reply)) => Json(reply).into_response(),
+        Ok(None) => StatusCode::ACCEPTED.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -95,6 +97,10 @@ async fn receive(
                 "permissionDecision": "ask",
                 "permissionDecisionReason": format!("Crewisle asks first: {}", why.to_lowercase()),
             });
+            Json(json!({ "hookSpecificOutput": output })).into_response()
+        }
+        Reply::Deny(why) => {
+            let output = json!({ "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why });
             Json(json!({ "hookSpecificOutput": output })).into_response()
         }
         // `open` tells the runtime when this request ends, which it also does without an

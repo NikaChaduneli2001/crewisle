@@ -21,7 +21,20 @@ export function AgentsPage() {
   const action = useAction();
 
   const opened = agents?.find((agent) => agent.id === agentId);
-  if (opened) return <AgentView key={opened.id} agent={opened} onClose={() => open("agents")} />;
+  if (agents && opened) {
+    // One that was brought in is shown with the others that work on the same task.
+    const lead = agents.find((agent) => agent.id === opened.leadId) ?? opened;
+    return (
+      <AgentView
+        key={lead.id}
+        agent={lead}
+        helpers={agents.filter((agent) => agent.leadId === lead.id)}
+        openedId={opened.id}
+        onOpen={openAgent}
+        onClose={() => open("agents")}
+      />
+    );
+  }
 
   const add = (draft: AgentDraft, task: string, files: string[]) =>
     action.run(async () => {
@@ -81,8 +94,11 @@ const FILTER_NAMES = Object.keys(FILTERS) as Filter[];
 function FilteredAgents({ agents }: { agents: Agent[] }) {
   const approvals = useLive(listApprovals, "approvals:changed").data ?? [];
   const [chosen, setChosen] = useState<Partial<Record<Filter, string>>>({});
-  const shown = agents.filter((agent) =>
-    FILTER_NAMES.every((filter) => !chosen[filter] || FILTERS[filter].key(agent) === chosen[filter]),
+  const matches = (agent: Agent) =>
+    FILTER_NAMES.every((filter) => !chosen[filter] || FILTERS[filter].key(agent) === chosen[filter]);
+  // A team is one entry, which goes by any of its agents.
+  const shown = agents.filter(
+    (agent) => matches(agent) || agents.some((it) => (it.leadId === agent.id || it.id === agent.leadId) && matches(it)),
   );
   const requests = approvals.flatMap((approval) => {
     const agent = shown.find((it) => it.id === approval.agentId);

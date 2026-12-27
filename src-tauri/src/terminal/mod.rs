@@ -179,11 +179,24 @@ impl Terminal {
         lock(&self.output).viewers.retain(|(id, _)| *id != viewer_id);
     }
 
+    /// The process that has the terminal now: a shell, or what it has started.
+    fn foreground(&self) -> Option<i32> {
+        lock(&self.input).as_ref()?.master.process_group_leader()
+    }
+
     /// Whether a shell has started something that has not ended.
     pub fn runs_command(&self) -> bool {
-        let input = lock(&self.input);
-        let foreground = input.as_ref().and_then(|input| input.master.process_group_leader());
-        foreground.is_some_and(|leader| leader != self.pid as i32)
+        self.foreground().is_some_and(|leader| leader != self.pid as i32)
+    }
+
+    /// The name of the program that has the terminal now.
+    pub fn program(&self) -> Option<String> {
+        let leader = self.foreground()?;
+        let mut name = [0_u8; 64];
+        // SAFETY: it writes no more than the buffer is said to hold.
+        let length = unsafe { libc::proc_name(leader, name.as_mut_ptr().cast(), name.len() as u32) };
+        let name = name.get(..usize::try_from(length).ok()?)?;
+        (!name.is_empty()).then(|| String::from_utf8_lossy(name).into_owned())
     }
 
     pub fn quiet_for(&self) -> Duration {

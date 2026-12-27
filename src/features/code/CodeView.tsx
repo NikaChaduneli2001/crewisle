@@ -78,7 +78,7 @@ export function CodeView({ path, text, before, onEdit }: Props) {
 
   return (
     <div className="relative h-full">
-      <div ref={place} aria-label={path} role="region" className="h-full" />
+      <div ref={place} aria-label={path} role="region" className="unzoomed h-full" />
       {/* Where in the file the changes are, as beside the scroll bar of other editors. */}
       <div aria-hidden className="pointer-events-none absolute inset-y-1 right-0.5 w-1">
         {marks.map(({ kind, from, to }) => (

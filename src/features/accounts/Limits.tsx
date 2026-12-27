@@ -112,6 +112,23 @@ export function LimitRing({ limits }: { limits: Limit[] }) {
   );
 }
 
+const OF = { five_hour: "5 hours", day: "the day", seven_day: "the week", month: "the month" };
+
+/** How much of the limit that comes back first is used, of the account where that is the most. */
+export function NextLimit({ accounts }: { accounts: Limit[][] }) {
+  const now = useNow();
+  const [most] = accounts
+    .flatMap((limits) => limits.find((limit) => !isOver(limit, now)) ?? [])
+    .sort((a, b) => b.used - a.used);
+  return (
+    most && (
+      <span className={`tabular-nums ${most.used >= 80 ? TEXT[tone(most.used)] : ""}`}>
+        , {Math.round(most.used)}% of {OF[most.period]}
+      </span>
+    )
+  );
+}
+
 /** The same in a few words, for where there is little room. */
 export function LimitText({ limits }: { limits: Limit[] }) {
   const now = useNow();

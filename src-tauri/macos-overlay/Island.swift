@@ -17,7 +17,10 @@ import SwiftUI
 
     init(window: NSWindow, act: @escaping (Action, String) -> Void) {
         (self.window, self.act) = (window, act)
+        // macOS says this for each step of a change in brightness too, over a hundred times a
+        // second, and a new panel each time would keep the main thread from everything else.
         on(NSApplication.didChangeScreenParametersNotification) { island in
+            guard island.panel?.spot != NSScreen.forIsland?.spot else { return }
             island.panel?.close()
             island.panel = nil
             island.refresh()
@@ -53,9 +56,10 @@ import SwiftUI
         update(all)
     }
 
-    /// Who is done now and was not before. It counts only while the island is there to tell it.
+    /// Who is done now and was not before. It counts only while the island is there to tell it. The
+    /// work of a helper is a part of its lead's, which tells when all of it is done.
     private func noteFinished(_ next: Snapshot) {
-        let done = next.agents.filter { $0.status == .completed }
+        let done = next.agents.filter { $0.status == .completed && $0.leadId == nil }
         finished.formIntersection(done.map(\.id))
         guard panel != nil else { return }
         for agent in done {
@@ -122,13 +126,16 @@ final class IslandPanel: NSPanel {
     /// Whether it is on the screen now.
     static private(set) var isUp = false
     let model: IslandModel
+    /// What it was made for.
+    let spot: NSScreen.Spot
 
     init(screen: NSScreen, snapshot: Snapshot, act: @escaping (Action, String) -> Void) {
-        model = IslandModel(snapshot: snapshot, notch: screen.notch, act: act)
+        spot = screen.spot
+        model = IslandModel(snapshot: snapshot, notch: spot.notch, act: act)
         let size = CGSize(
             width: Metrics.openWidth + 2 * Metrics.side, height: 60 + Metrics.listHeight + Metrics.margin)
         let frame = CGRect(
-            x: (screen.frame.midX - size.width / 2).rounded(), y: screen.frame.maxY - size.height, width: size.width,
+            x: (spot.frame.midX - size.width / 2).rounded(), y: spot.frame.maxY - size.height, width: size.width,
             height: size.height)
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         level = .statusBar
@@ -225,6 +232,14 @@ final class IslandHost: NSHostingView<IslandView> {
 }
 
 extension NSScreen {
+    /// All that the place and the shape of the island depend on.
+    struct Spot: Equatable {
+        let frame: CGRect
+        let notch: CGSize?
+    }
+
+    var spot: Spot { Spot(frame: frame, notch: notch) }
+
     /// The display with a notch, or else the main one, which macOS lists first.
     static var forIsland: NSScreen? { screens.first { $0.notch != nil } ?? screens.first }
 

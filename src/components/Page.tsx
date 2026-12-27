@@ -47,12 +47,12 @@ export function Page({ title, back, action, error, aside, children }: PageProps)
       </Top>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {aside ? (
-          <div className="mx-auto grid max-w-[980px] grid-cols-[186px_minmax(0,1fr)] gap-10 px-10 pt-5 pb-14">
+          <div className="mx-auto grid max-w-[980px] grid-cols-[186px_minmax(0,1fr)] gap-10 px-10 pt-5 pb-14 wide:max-w-[1160px]">
             <div className="sticky top-5 self-start">{aside}</div>
             <div>{content}</div>
           </div>
         ) : (
-          <div className="mx-auto max-w-[860px] px-10 pt-5 pb-14">{content}</div>
+          <div className="mx-auto max-w-[860px] px-10 pt-5 pb-14 wide:max-w-[1080px]">{content}</div>
         )}
       </div>
     </div>

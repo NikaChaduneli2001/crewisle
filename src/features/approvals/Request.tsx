@@ -1,23 +1,17 @@
-import { useEffect, useState } from "react";
 import { Button } from "../../components/Controls";
 import { Eyes, Island } from "../../components/Island";
 import { ProviderMark } from "../../components/ProviderMark";
 import { useAction } from "../../hooks/useAction";
+import { useSettled } from "../../hooks/useSettled";
 import { decideApproval } from "../../services/backend";
 import { useNavigation } from "../../store/navigation";
 import type { Agent, Approval } from "../../types";
 import { useWaited } from "../agents/AgentStatus";
 
-const SETTLE = 600;
-
 /** Reject and Approve. They count only a moment after a request appeared, as it may come up right under a click. */
 function useDecision(approval: Approval) {
   const { run, error, busy } = useAction();
-  const [settled, setSettled] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(() => setSettled(true), SETTLE);
-    return () => clearTimeout(timer);
-  }, []);
+  const settled = useSettled();
   const decide = (approve: boolean) => void run(() => decideApproval(approval.id, approve));
   const buttons = (
     <div className="flex shrink-0 gap-2">

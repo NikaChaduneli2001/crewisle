@@ -2,6 +2,7 @@
 //! `macos-overlay/`. This sends it what to show and carries out what is clicked in it.
 
 use std::{
+    collections::HashMap,
     ffi::{c_char, c_void, CStr},
     sync::{mpsc, OnceLock},
     thread,
@@ -16,11 +17,12 @@ use crate::{
     database::Db,
     error::AppResult,
     events::{announce, ACCOUNTS_CHANGED, AGENTS_CHANGED, AGENT_OPENED, APPROVALS_CHANGED, PROJECTS_CHANGED, SETTINGS_CHANGED},
+    hooks::describe::plain,
     settings::{self, Island},
     show_main_window, MAIN_WINDOW,
 };
 
-/// A request can carry a whole file. The panel shows a few lines, the app shows the rest.
+/// A request can carry a whole file, and a question a page. The panel shows a few lines, the app shows the rest.
 const DETAIL: usize = 600;
 
 // Defined in macos-overlay/Bridge.swift. Both must be called on the main thread.
@@ -48,10 +50,22 @@ struct ShownAgent {
     task: Option<String>,
     activity: Option<String>,
     status: Status,
-    /// What it asks in its terminal, which the panel leads to.
+    /// The agent that brought it in. The panel shows it as a part of that one.
+    lead_id: Option<String>,
+    /// What it asks, in one line.
     question: Option<String>,
+    /// The same in full, if it can be answered here. Anything else is answered in its terminal, which the
+    /// panel leads to.
+    ask: Option<Ask>,
     waiting_since: Option<String>,
     requests: Vec<ShownRequest>,
+}
+
+#[derive(Serialize)]
+struct Ask {
+    id: i64,
+    text: String,
+    options: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -102,24 +116,30 @@ pub fn start(app: &AppHandle) -> tauri::Result<()> {
 
 fn current(app: &AppHandle) -> AppResult<String> {
     let (db, runtime) = (app.state::<Db>(), app.state::<Runtime>());
-    let snapshot = snapshot(settings::load(&db)?.island, agents::list(&db, &runtime)?, runtime.approvals());
+    let agents = agents::list(&db, &runtime)?;
+    let asks = runtime.questions()?.into_iter().map(|(agent_id, asked)| {
+        (agent_id, Ask { id: asked.id, text: start_of(&asked.text), options: asked.options })
+    });
+    let snapshot = snapshot(settings::load(&db)?.island, agents, runtime.approvals(), asks.collect());
     Ok(serde_json::to_string(&snapshot)?)
 }
 
-fn snapshot(shows: Island, agents: Vec<Agent>, approvals: Vec<Approval>) -> Snapshot {
+fn snapshot(shows: Island, agents: Vec<Agent>, approvals: Vec<Approval>, mut asks: HashMap<String, Ask>) -> Snapshot {
     let agents: Vec<_> = agents
         .into_iter()
         .filter(|agent| agent.connected)
         .map(|agent| ShownAgent {
             requests: approvals.iter().filter(|approval| approval.agent_id == agent.id).map(shown_request).collect(),
+            ask: asks.remove(&agent.id),
             id: agent.id,
             name: agent.name,
             provider: agent.provider,
             project: agent.project_name,
             account: agent.account_name,
-            task: agent.task,
+            task: agent.task.as_deref().map(plain),
             activity: agent.activity,
             status: agent.status,
+            lead_id: agent.lead_id,
             question: agent.question,
             waiting_since: agent.waiting_since,
         })
@@ -128,11 +148,26 @@ fn snapshot(shows: Island, agents: Vec<Agent>, approvals: Vec<Approval>) -> Snap
 }
 
 fn shown_request(approval: &Approval) -> ShownRequest {
-    let mut detail: String = approval.detail.chars().take(DETAIL).collect();
-    if detail.len() < approval.detail.len() {
-        detail.push('…');
+    ShownRequest {
+        id: approval.id.clone(),
+        title: approval.title.clone(),
+        detail: start_of(&approval.detail),
+        reason: approval.reason.clone(),
     }
-    ShownRequest { id: approval.id.clone(), title: approval.title.clone(), detail, reason: approval.reason.clone() }
+}
+
+fn start_of(text: &str) -> String {
+    let mut start: String = text.chars().take(DETAIL).collect();
+    if start.len() < text.len() {
+        start.push('…');
+    }
+    start
+}
+
+/// Which option of which question was chosen, as `7 0`.
+fn choice(id: &str) -> Option<(i64, usize)> {
+    let (question, option) = id.split_once(' ')?;
+    Some((question.parse().ok()?, option.parse().ok()?))
 }
 
 /// Called by the panel, with the numbers of `Action` in macos-overlay/Model.swift.
@@ -150,6 +185,10 @@ extern "C" fn act(action: i32, id: *const c_char) {
             // The main thread only draws. An answer that comes too late changes nothing, and
             // the panel already shows that the request is gone.
             thread::spawn(move || drop(app.state::<Runtime>().decide(&id, action == 2, Via::Island)));
+        }
+        4 => {
+            let Some((question, option)) = choice(&id) else { return };
+            thread::spawn(move || drop(app.state::<Runtime>().choose(question, option)));
         }
         unknown => eprintln!("The island asked for an unknown action: {unknown}"),
     }
@@ -171,6 +210,8 @@ mod tests {
             provider: Provider::Codex,
             config_dir: "/a".into(),
             execution_mode: "shared".into(),
+            lead_id: None,
+            purpose: None,
             worktree_path: None,
             branch: None,
             model: None,
@@ -210,7 +251,7 @@ mod tests {
         agents[0].question = Some("Which color?".into());
         agents[0].waiting_since = Some("2026-01-01T10:00:00.000Z".into());
         let long = "ა".repeat(5000);
-        let shown = snapshot(Island::Minimized, agents, vec![approval("r", "two", &long)]);
+        let shown = snapshot(Island::Minimized, agents, vec![approval("r", "two", &long)], HashMap::new());
         assert_eq!(shown.agents.iter().map(|agent| agent.id.as_str()).collect::<Vec<_>>(), ["one", "two"]);
         let first = &serde_json::to_value(&shown).unwrap()["agents"][0];
         assert_eq!((&first["provider"], &first["question"]), (&"codex".into(), &"Which color?".into()));
@@ -218,5 +259,19 @@ mod tests {
         assert!(shown.agents[0].requests.is_empty());
         assert_eq!(shown.agents[1].requests[0].id, "r");
         assert_eq!(shown.agents[1].requests[0].detail.chars().count(), DETAIL + 1);
+    }
+
+    #[test]
+    fn a_helper_is_shown_with_its_lead_and_what_it_asks() {
+        let mut agents = vec![agent("lead", true), agent("helper", true)];
+        agents[1].lead_id = Some("lead".into());
+        let ask = Ask { id: 7, text: "Which color?".into(), options: vec!["Red".into(), "Blue".into()] };
+        let shown = snapshot(Island::Always, agents, Vec::new(), HashMap::from([("helper".into(), ask)]));
+        let shown = serde_json::to_value(&shown).unwrap();
+        let [lead, helper] = [0, 1].map(|index| &shown["agents"][index]);
+        assert!(lead["leadId"].is_null() && lead["ask"].is_null());
+        assert_eq!(helper["leadId"], "lead");
+        assert_eq!(helper["ask"], serde_json::json!({ "id": 7, "text": "Which color?", "options": ["Red", "Blue"] }));
+        assert_eq!((choice("7 1"), choice("7"), choice("x 1")), (Some((7, 1)), None, None));
     }
 }

@@ -38,13 +38,14 @@ const NOTICE_ACCESS: Partial<Record<NoticeAccess, string>> = {
 
 /** Which settings are about whose agents and tool. */
 const KEYS = {
-  claude: { model: "defaultModel", effort: "defaultEffort", path: "claudePath", program: "claude" },
-  codex: { model: "defaultCodexModel", effort: "defaultCodexEffort", path: "codexPath", program: "codex" },
+  claude: { model: "defaultModel", effort: "defaultEffort", helper: "helperModel", path: "claudePath", program: "claude" },
+  codex: { model: "defaultCodexModel", effort: "defaultCodexEffort", helper: "helperCodexModel", path: "codexPath", program: "codex" },
 } as const;
 
 const PARTS = ["General", "Notifications", "Memory", "Tools", "About"] as const;
 type Part = (typeof PARTS)[number];
 
+const BUDGETS: [string, string][] = [["10", "10% of a limit"], ["15", "15% of a limit"], ["30", "30% of a limit"], ["", "Any amount"]];
 const KEPT: [string, string][] = [["30", "30 days"], ["90", "90 days"], ["365", "A year"], ["", "Forever"]];
 
 export function SettingsPage() {
@@ -105,6 +106,37 @@ export function SettingsPage() {
           onChange={(permissions) => save({ permissions })}
         />
       </Row>
+      <Row
+        label="Agents bring in others"
+        hint="Whom a task needs follows from what you ask for: a designer for how pages look, a reviewer, a security audit, someone to test or to look after a pipeline. Never for a small change unless you ask for it, and at most four at a time. Each uses up your limits about as much as a task of its own."
+      >
+        <Check label="Agents bring in others" checked={current.helpers} onChange={(helpers) => save({ helpers })} />
+      </Row>
+      {current.helpers && (
+        <>
+          {used.map((provider) => (
+            <HelperModel
+              key={provider}
+              provider={provider}
+              label={used.length > 1 ? `Model of ${PROVIDERS[provider].name} agents they bring in` : "Model of those they bring in"}
+              settings={current}
+              save={save}
+            />
+          ))}
+          {used.includes("claude") && <DemandingHelperModel settings={current} save={save} />}
+          <Row
+            label="A task may use"
+            hint="Of an account's current limit, counted from what you last said. After that you are asked before anyone else is brought in. Other agents on the same account count along."
+          >
+            <Choice
+              label="A task may use"
+              value={String(current.teamBudget ?? "")}
+              options={BUDGETS}
+              onChange={(percent) => save({ teamBudget: percent ? Number(percent) : null })}
+            />
+          </Row>
+        </>
+      )}
       {used.map((provider) => (
         <NewAgents
           key={provider}
@@ -226,6 +258,41 @@ export function SettingsPage() {
       )}
       {rows[part] && <Rows>{rows[part]}</Rows>}
     </Page>
+  );
+}
+
+interface HelperModelProps {
+  provider: Provider;
+  label: string;
+  settings: Settings;
+  save: (patch: Partial<Settings>) => void;
+}
+
+function HelperModel({ provider, label, settings, save }: HelperModelProps) {
+  const models = useModels(provider);
+  const key = KEYS[provider].helper;
+  const model = settings[key];
+  return (
+    <Row label={label} hint={models.hint(model) ?? "The lead stays on its own model, and puts together what they did."}>
+      <ModelChoice label={label} models={models} value={model} none="Same as the lead" onChange={(chosen) => save({ [key]: chosen })} />
+    </Row>
+  );
+}
+
+/** Only for Claude: with a cheaper model for the others, this is the part where it shows most. */
+function DemandingHelperModel({ settings, save }: Pick<HelperModelProps, "settings" | "save">) {
+  const models = useModels("claude");
+  const model = settings.demandingHelperModel;
+  return (
+    <Row label="Model for design and security" hint={models.hint(model) ?? "What the lead runs on, since this work depends on the model more than most does."}>
+      <ModelChoice
+        label="Model for design and security"
+        models={models}
+        value={model}
+        none="Same as the lead"
+        onChange={(demandingHelperModel) => save({ demandingHelperModel })}
+      />
+    </Row>
   );
 }
 

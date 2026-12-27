@@ -11,12 +11,14 @@ interface Props {
   /** Called when the agent has no terminal, as after Crewisle was restarted. */
   onMissing: () => void;
   onPasteFiles: (files: File[]) => void;
+  /** Whether the keyboard is for the terminal as soon as it is shown. */
+  takesFocus: boolean;
   /** Called once when the tool waits for a task and has the focus, which belongs on the island. */
   onWaiting: () => void;
 }
 
 /** A window onto an agent's terminal. Closing it leaves the agent running. */
-export function TerminalView({ agentId, readOnly, onMissing, onPasteFiles, onWaiting }: Props) {
+export function TerminalView({ agentId, readOnly, takesFocus, onMissing, onPasteFiles, onWaiting }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal>(null);
   const missing = useRef(onMissing);
@@ -59,7 +61,7 @@ export function TerminalView({ agentId, readOnly, onMissing, onPasteFiles, onWai
       if (closed) return;
       if (!found) return missing.current();
       // An agent can be started again while its next task is written, which must not end up in here.
-      if (!document.activeElement?.matches("input, textarea, [contenteditable=true]")) view.focus();
+      if (takesFocus && !document.activeElement?.matches("input, textarea, [contenteditable=true]")) view.focus();
     });
     refit.current = connection.refit;
 
@@ -96,7 +98,7 @@ export function TerminalView({ agentId, readOnly, onMissing, onPasteFiles, onWai
         onPasteFiles(files);
       }}
     >
-      <div ref={container} className="h-full overflow-hidden" />
+      <div ref={container} className="unzoomed h-full overflow-hidden" />
     </div>
   );
 }

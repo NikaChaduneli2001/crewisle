@@ -11,8 +11,8 @@ type Edit = (text: string) => void;
 // These draw with sizes, which only a real browser has.
 vi.mock("../terminal/TerminalView", () => ({ TerminalView: () => <textarea aria-label="Conversation in the terminal" /> }));
 vi.mock("../terminal/ShellView", () => ({
-  ShellView: ({ onSettled }: { onSettled: () => void }) => (
-    <button type="button" onClick={onSettled}>
+  ShellView: ({ isActive, onSettled }: { isActive: boolean; onSettled: () => void }) => (
+    <button type="button" data-active={isActive} onClick={onSettled}>
       git push
     </button>
   ),
@@ -176,11 +176,78 @@ test("a terminal opens beside the code, and stays with its agent", async () => {
   expect(asked("close_shell")).toEqual([]);
   await press("Terminal");
   await press("End this terminal");
-  expect(asked("close_shell")).toEqual([["close_shell", { id: "Tests" }]]);
-  await act(() => emit("shell:ended", "Other"));
+  expect(asked("close_shell")).toEqual([["close_shell", { id: "Tests", number: 1 }]]);
+  await act(() => emit("shell:ended", { agentId: "Other", number: 1 }));
   await screen.findByRole("region", { name: "Terminal" });
-  await act(() => emit("shell:ended", "Tests"));
+  await act(() => emit("shell:ended", { agentId: "Tests", number: 1 }));
   await waitFor(() => expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull());
+});
+
+const panes = () => screen.queryAllByRole("group", { name: /^Terminal \d/ }).map((pane) => pane.getAttribute("aria-label")!.slice(9));
+const active = () =>
+  screen.queryAllByRole("group", { name: /^Terminal \d/ }).find((pane) => pane.querySelector("[data-active=true]"))?.getAttribute("aria-label");
+const tabs = () => [...screen.getByRole("group", { name: "Terminals" }).children].map((tab) => tab.textContent);
+const end = (number: number) => act(() => emit("shell:ended", { agentId: "Tests", number }));
+
+test("there can be more terminals, one after the other or side by side", async () => {
+  backend.shells = [{ number: 1, program: "node" }];
+  await openAgent();
+  await press("Terminal");
+  await screen.findByRole("group", { name: "Terminal 1" });
+  expect(screen.queryByRole("group", { name: "Terminals" })).toBeNull();
+
+  backend.shells = [...backend.shells, { number: 2, program: "zsh" }, { number: 3, program: "zsh" }];
+  await press(/^New terminal/);
+  expect(panes()).toEqual(["2"]);
+  await press(/^Split the terminal/);
+  expect(panes()).toEqual(["2", "3"]);
+  expect(active()).toBe("Terminal 3");
+  await waitFor(() => expect(tabs()).toEqual(["1node", "2zsh3zsh"]));
+
+  await press("Terminal 1, node");
+  expect(panes()).toEqual(["1"]);
+  await press("Terminal 2, zsh");
+  expect(panes()).toEqual(["2", "3"]);
+  command("t");
+  expect(panes()).toEqual(["4"]);
+  await press("Terminal 3, zsh");
+  for (let more = 0; more < 4; more++) command("\\");
+  expect(panes()).toEqual(["2", "3", "5", "6"]);
+  expect((await button("No more than 4 side by side")).hasAttribute("disabled")).toBe(true);
+
+  await press("End terminal 6");
+  expect(asked("close_shell")).toEqual([["close_shell", { id: "Tests", number: 6 }]]);
+  await end(6);
+  expect(panes()).toEqual(["2", "3", "5"]);
+  expect(active()).toBe("Terminal 5");
+  await end(2);
+  expect(active()).toBe("Terminal 5");
+  await end(5);
+  await end(3);
+  expect(panes()).toEqual(["4"]);
+});
+
+test("the space is shared as the person drags it, and the terminals are still there later", async () => {
+  await openAgent();
+  await press("Terminal");
+  await screen.findByRole("group", { name: "Terminal 1" });
+  await press(/^Split the terminal/);
+  const width = (number: number) => Number(screen.getByRole("group", { name: `Terminal ${number}` }).style.flexGrow);
+  expect([width(1), width(2)]).toEqual([1, 1]);
+  for (const number of [1, 2]) {
+    Object.defineProperty(screen.getByRole("group", { name: `Terminal ${number}` }), "offsetWidth", { value: 480 });
+  }
+  const between = screen.getByRole("separator", { name: "Between terminal 1 and 2" });
+  fireEvent.keyDown(between, { key: "ArrowRight" });
+  expect([width(1), width(2)]).toEqual([1.05, 0.95]);
+
+  await press(/^Hide the terminal/);
+  // One of them ended meanwhile, and there is one that this window knows nothing about.
+  backend.shells = [{ number: 2, program: "zsh" }, { number: 7, program: "node" }];
+  await press("Terminal");
+  await screen.findByRole("group", { name: "Terminal 2" });
+  expect(panes()).toEqual(["2"]);
+  expect(tabs()).toEqual(["2zsh", "7node"]);
 });
 
 const code = () => screen.findByLabelText<HTMLTextAreaElement>("Code");

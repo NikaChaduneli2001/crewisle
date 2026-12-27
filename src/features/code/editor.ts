@@ -36,9 +36,9 @@ const SIGN = { display: "block", textAlign: "center", fontWeight: "600" };
 
 const THEME = EditorView.theme(
   {
-    "&": { height: "100%", color: "#dfe3ee", fontSize: "12px" },
+    "&": { height: "100%", color: "#dfe3ee", fontSize: "calc(12px * var(--zoom, 1))" },
     "&.cm-focused": { outline: "none" },
-    ".cm-scroller": { fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", lineHeight: "20px" },
+    ".cm-scroller": { fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", lineHeight: "calc(20px * var(--zoom, 1))" },
     ".cm-content": { padding: "8px 0", userSelect: "text", WebkitUserSelect: "text", cursor: "text" },
     ".cm-line": { padding: "0 14px 0 8px" },
     "& ::selection": { backgroundColor: "#3b82ff66" },

@@ -4,7 +4,9 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import { zoom } from "../../components/zoom";
 
+const FONT_SIZE = 12.5;
 const THEME = {
   background: "#05070c",
   foreground: "#fff8ee",
@@ -25,14 +27,14 @@ interface Screen {
 }
 
 /**
- * One terminal serves all agents in turn, and another one all shells. The graphics memory of each
- * is large, and WebKit gives back what a closed one used only much later.
+ * One terminal serves all agents in turn, and others all shells, as many as were ever side by side.
+ * The graphics memory of each is large, and WebKit gives back what a closed one used only much later.
  */
-const screens = new Map<"agent" | "shell", Screen>();
+const screens = { agent: [] as Screen[], shell: [] as Screen[] };
 
-/** Puts the terminal, emptied, into `element`. */
-export function showScreen(kind: "agent" | "shell", element: HTMLElement): Screen {
-  let screen = screens.get(kind);
+/** Puts a free terminal, emptied, into `element`, which has to be `unzoomed`. Taking its host out frees it. */
+export function showScreen(kind: keyof typeof screens, element: HTMLElement): Screen {
+  let screen = screens[kind].find(({ host }) => !host.isConnected);
   if (screen) {
     element.append(screen.host);
     screen.view.reset();
@@ -44,7 +46,7 @@ export function showScreen(kind: "agent" | "shell", element: HTMLElement): Scree
       allowProposedApi: true, // For the Unicode addon.
       cursorBlink: true,
       fontFamily: "Menlo, monospace",
-      fontSize: 12.5,
+      fontSize: FONT_SIZE * zoom(),
       scrollback: 10_000,
       theme: THEME,
     });
@@ -54,7 +56,7 @@ export function showScreen(kind: "agent" | "shell", element: HTMLElement): Scree
     view.unicode.activeVersion = "11";
     view.open(host);
     screen = { view, fit, host, isFast: false };
-    screens.set(kind, screen);
+    screens[kind].push(screen);
   }
   if (!screen.isFast) drawWithGraphicsCard(screen);
   return screen;
@@ -119,6 +121,7 @@ export function connect({ view }: Screen, element: HTMLElement, line: Line, fit:
   });
   const refit = () => {
     if (closed || !isRepeated) return;
+    view.options.fontSize = FONT_SIZE * zoom(); // The window can be on another screen by now.
     fit();
     void line.resize(view.cols, view.rows).catch(() => undefined);
   };

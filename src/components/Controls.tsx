@@ -12,6 +12,10 @@ export function Button({ primary, ...props }: ComponentProps<"button"> & { prima
   );
 }
 
+/** How a button looks that keeps something shown while it is pressed. */
+export const TOGGLE =
+  "flex h-8 shrink-0 items-center gap-2 rounded-full bg-white/6 px-3.5 font-medium text-muted hover:text-ink aria-pressed:bg-white/14 aria-pressed:text-ink";
+
 export const Rows = ({ children }: { children: ReactNode }) => (
   <div className="divide-y divide-line border-y border-line">{children}</div>
 );

@@ -1,27 +1,38 @@
+import { Users } from "lucide-react";
 import { Rows } from "../../components/Controls";
 import { ProviderMark } from "../../components/ProviderMark";
 import { useNavigation } from "../../store/navigation";
 import type { Agent } from "../../types";
-import { isWorking, STATUS_TONES, StatusText } from "./AgentStatus";
+import { isWorking, STATUS_TONES, StatusText, WaitingText } from "./AgentStatus";
 
-/** What waits for an answer comes first, then what is ready for a task, then what is at work. */
-const rank = ({ status, waitingSince }: Agent) =>
-  waitingSince ? 0 : status.startsWith("waiting") ? 1 : isWorking(status) ? 2 : 3;
+interface Props {
+  /** Those that others brought in are not listed, but told of beside them. */
+  agents: Agent[];
+  /** Leaves out the project's name where the page already shows it. */
+  inProject?: boolean;
+}
 
-/** `inProject` leaves out the project's name where the page already shows it. */
-export function AgentList({ agents, inProject }: { agents: Agent[]; inProject?: boolean }) {
+export function AgentList({ agents, inProject }: Props) {
   const openAgent = useNavigation((navigation) => navigation.openAgent);
+  const helpersOf = (lead: Agent) => agents.filter((agent) => agent.leadId === lead.id);
+  const asking = (lead: Agent) => helpersOf(lead).find((helper) => helper.waitingSince);
+  /** What waits for an answer comes first, then what is ready for a task, then what is at work. */
+  const rank = (agent: Agent) =>
+    agent.waitingSince || asking(agent) ? 0 : agent.status.startsWith("waiting") ? 1 : isWorking(agent.status) ? 2 : 3;
   return (
     <Rows>
-      {[...agents]
+      {agents
+        .filter((agent) => !agent.leadId)
         .sort((a, b) => rank(a) - rank(b))
         .map((agent) => {
           const working = isWorking(agent.status);
+          const helpers = helpersOf(agent).length;
+          const helper = asking(agent);
           return (
             <button
               key={agent.id}
               type="button"
-              onClick={() => openAgent(agent.id)}
+              onClick={() => openAgent(helper?.id ?? agent.id)}
               className="flex w-full items-start gap-4 px-1.5 py-3.5 text-left hover:bg-white/3"
             >
               <span className="grid h-6 w-8 shrink-0 place-items-center">
@@ -31,11 +42,22 @@ export function AgentList({ agents, inProject }: { agents: Agent[]; inProject?: 
                 <span className="flex items-baseline gap-2.5">
                   <span className="truncate font-round text-[16px]/6 font-semibold">{agent.name}</span>
                   {!inProject && <span className="truncate text-faint">{agent.projectName}</span>}
+                  {helpers > 0 && (
+                    <span className="flex shrink-0 items-center gap-1.5 self-center text-faint">
+                      <Users size={13} aria-hidden /> {helpers + 1} agents
+                    </span>
+                  )}
                 </span>
                 {agent.task && <span className="block truncate text-muted">{agent.task}</span>}
                 {!working && agent.activity && (
                   <span className={`mt-0.5 block truncate ${agent.question ? "text-waiting" : "text-faint"}`}>
                     {agent.activity}
+                  </span>
+                )}
+                {helper && (
+                  <span className="mt-0.5 block truncate text-waiting">
+                    <WaitingText agent={helper} name={helper.name} />
+                    {helper.question && `: ${helper.question}`}
                   </span>
                 )}
               </span>

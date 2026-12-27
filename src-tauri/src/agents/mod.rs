@@ -6,8 +6,10 @@ mod command;
 mod live_tests;
 mod permissions;
 mod process_info;
+mod repeats;
 mod runtime;
 mod store;
+pub mod team;
 mod transcript;
 
 use std::path::PathBuf;
@@ -95,6 +97,7 @@ fn create(db: &Database, data_dir: &DataDir, draft: &Draft) -> AppResult<Agent> 
             model: draft.model.as_deref(),
             effort: draft.effort,
             worktree: isolated.then_some((&*root_text, &*branch)),
+            lead: None,
         },
     );
     if inserted.is_err() && isolated {
@@ -132,16 +135,25 @@ fn assign(db: &Database, runtime: &Runtime, id: &str, task: &str, files: &[Strin
     Ok(())
 }
 
-/// Stops an agent and forgets it. Its worktree goes only if everything in it is committed;
-/// `keep_files` leaves the worktree where it is instead.
+/// Stops an agent and forgets it, along with those it brought in. Its worktree goes only if
+/// everything in it is committed; `keep_files` leaves the worktree where it is instead. One that
+/// was brought in works in the worktree of its lead, so that stays.
 fn remove(db: &Database, runtime: &Runtime, id: &str, keep_files: bool) -> AppResult<()> {
     let agent = store::get(db, id)?;
     runtime.stop(id)?;
-    if let (Some(root), false) = (&agent.worktree_path, keep_files) {
+    let mut leaving = team::members(db, id)?;
+    for helper in &leaving[1..] {
+        runtime.stop(&helper.id)?;
+    }
+    if let (Some(root), None, false) = (&agent.worktree_path, &agent.lead_id, keep_files) {
         worktree::remove(&agent.project_path, root)?;
     }
-    store::delete(db, id)?;
-    runtime.forget(id);
+    // The lead last, since the others go by it.
+    leaving.reverse();
+    for agent in leaving {
+        store::delete(db, &agent.id)?;
+        runtime.forget(&agent.id);
+    }
     Ok(())
 }
 
@@ -448,6 +460,7 @@ mod tests {
         fs::write(w.project.join("a.txt"), "changed").unwrap();
         report("UserPromptSubmit", "And that too");
         assert_eq!(base().as_ref(), Some(&first), "it is still at the same task");
+        report("PostToolUse", "");
         report("Stop", "");
         report("UserPromptSubmit", "Something else");
         assert!(base().is_some_and(|second| second != first));

@@ -9,7 +9,7 @@ import { clearDrafts } from "../store/drafts";
 import { clearEdits } from "../store/edits";
 import { useNavigation, type Page } from "../store/navigation";
 import { hideShells } from "../store/shells";
-import type { Account, ActivityEvent, Agent, Approval, Attachment, Change, Changes, CodexModel, Decision, Files, GitStatus, Limit, MemoryEntry, NoticeAccess, Project, Settings, Sides } from "../types";
+import type { Account, ActivityEvent, Agent, Approval, Attachment, Change, Changes, CodexModel, Decision, Files, GitStatus, Limit, MemoryEntry, Message, NoticeAccess, Project, Settings, Shell, Sides, Team } from "../types";
 
 // Each handler knows the arguments of its own command.
 type Handler = (args: any) => unknown;
@@ -85,6 +85,27 @@ export const agent = (id: string, extra: Partial<Agent> = {}): Agent => ({
   retrying: false,
   question: null,
   waitingSince: null,
+  leadId: null,
+  purpose: null,
+  ...extra,
+});
+
+/** From one to the other, of whom "You" is the person and "Lead" the agent of that id. */
+export const message = (id: number, from: string, to: string, text: string, extra: Partial<Message> = {}): Message => ({
+  id,
+  kind: "note",
+  sender: from === "You" ? "person" : "agent",
+  senderId: from === "You" ? null : from,
+  senderName: from === "You" ? null : from,
+  recipient: to === "You" ? "person" : "agent",
+  recipientId: to === "You" ? null : to,
+  recipientName: to === "You" ? null : to,
+  replyTo: null,
+  text,
+  options: [],
+  isOpen: false,
+  isDelivered: true,
+  createdAt: new Date(Date.UTC(2026, 0, 1, 10, id)).toISOString(),
   ...extra,
 });
 
@@ -126,7 +147,7 @@ export const memory = (title: string, extra: Partial<MemoryEntry> = {}): MemoryE
 });
 
 const initial = () => ({
-  settings: { startPage: "agents", defaultExecutionMode: "shared", permissions: "destructive", island: "always", learn: true, learnAboutYou: true, learnAboutProjects: true, learnFromWork: true, defaultModel: null, defaultEffort: null, defaultCodexModel: null, defaultCodexEffort: null, notifyNeedsYou: true, notifyDone: true, notifyFailed: true, keepActivityDays: 90, claudePath: null, codexPath: null } as Settings,
+  settings: { startPage: "agents", defaultExecutionMode: "shared", permissions: "destructive", island: "always", learn: true, learnAboutYou: true, learnAboutProjects: true, learnFromWork: true, helpers: true, helperModel: "sonnet", helperCodexModel: null, demandingHelperModel: null, teamBudget: 15, defaultModel: null, defaultEffort: null, defaultCodexModel: null, defaultCodexEffort: null, notifyNeedsYou: true, notifyDone: true, notifyFailed: true, keepActivityDays: 90, claudePath: null, codexPath: null } as Settings,
   events: [event(1, "2026-01-01T10:00:00.000Z")],
   accounts: [] as Account[],
   codexModels: [
@@ -135,11 +156,13 @@ const initial = () => ({
   ] as CodexModel[],
   projects: [] as Project[],
   agents: [] as Agent[],
+  team: { messages: [], files: {} } as Team,
   approvals: [] as Approval[],
   decisions: [] as Decision[],
   noticeAccess: "granted" as NoticeAccess,
   memory: [] as MemoryEntry[],
   git: { state: "repository", branch: "main", hasCommits: true, changedFiles: 2, ahead: 1, behind: 0 } as GitStatus,
+  shells: [] as Shell[],
   changes: changes(),
   files: { paths: [], more: false } as Files,
   /** One file, whichever is asked for. */
@@ -164,11 +187,13 @@ const READS: Record<string, Handler> = {
   list_codex_models: () => backend.codexModels,
   list_projects: () => backend.projects,
   list_agents: () => backend.agents,
+  get_team: () => backend.team,
   list_approvals: () => backend.approvals,
   list_decisions: () => backend.decisions,
   get_notice_access: () => backend.noticeAccess,
   get_project_git: () => backend.git,
   get_agent_git: () => backend.git,
+  list_shells: () => backend.shells,
   list_changes: () => backend.changes,
   list_files: () => backend.files,
   read_file: () => backend.sides,

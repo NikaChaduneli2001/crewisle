@@ -1,14 +1,15 @@
-//! The person's own shell in an agent's folder, to push or try something without leaving the
-//! window. It is no agent: nothing in it is watched, recorded or counted.
+//! The person's own shells in an agent's folder, to push or try something without leaving the
+//! window. They are no agents: nothing in them is watched, recorded or counted.
 
 use std::{
-    collections::HashMap,
+    collections::BTreeMap,
     ffi::OsStr,
     path::Path,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use portable_pty::CommandBuilder;
+use serde::Serialize;
 use tauri::{
     ipc::{Channel, InvokeResponseBody},
     AppHandle, State,
@@ -23,9 +24,26 @@ use crate::{
     terminal::{Size, Terminal},
 };
 
-/// One for each agent, by its id. It goes on when nobody looks at it.
+/// The id of the agent, and the number of the shell among those in its folder.
+type Key = (String, u32);
+
+/// They go on when nobody looks at them.
 #[derive(Clone, Default)]
-pub struct Shells(Arc<Mutex<HashMap<String, Arc<Terminal>>>>);
+pub struct Shells(Arc<Mutex<BTreeMap<Key, Arc<Terminal>>>>);
+
+#[derive(Serialize)]
+pub struct Shell {
+    number: u32,
+    /// What runs in it now, which is the shell itself while it waits for a command.
+    program: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Ended {
+    agent_id: String,
+    number: u32,
+}
 
 fn command(folder: &Path) -> CommandBuilder {
     let mut variables = environment::variables().clone();
@@ -52,38 +70,44 @@ fn command(folder: &Path) -> CommandBuilder {
 }
 
 impl Shells {
-    fn all(&self) -> MutexGuard<'_, HashMap<String, Arc<Terminal>>> {
+    fn all(&self) -> MutexGuard<'_, BTreeMap<Key, Arc<Terminal>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn get(&self, agent_id: &str) -> AppResult<Arc<Terminal>> {
-        self.all().get(agent_id).cloned().ok_or_else(|| AppError::Invalid("This terminal has ended".into()))
+    fn get(&self, key: &Key) -> AppResult<Arc<Terminal>> {
+        self.all().get(key).cloned().ok_or_else(|| AppError::Invalid("This terminal has ended".into()))
     }
 
-    /// The agent's shell, which is started if there is none.
+    fn of(&self, agent_id: &str) -> Vec<(u32, Arc<Terminal>)> {
+        let all = self.all();
+        all.iter().filter(|((owner, _), _)| owner == agent_id).map(|((_, number), it)| (*number, it.clone())).collect()
+    }
+
+    /// The shell of that number, which is started if there is none.
     fn open(
         &self,
-        agent_id: &str,
+        key: &Key,
         command: impl FnOnce() -> CommandBuilder,
         size: Size,
         on_end: impl FnOnce() + Send + 'static,
     ) -> AppResult<Arc<Terminal>> {
         // Held until it is known, so that its end finds it.
         let mut all = self.all();
-        if let Some(terminal) = all.get(agent_id) {
+        if let Some(terminal) = all.get(key) {
             return Ok(terminal.clone());
         }
-        let (shells, id) = (self.clone(), agent_id.to_owned());
+        let (shells, ended) = (self.clone(), key.clone());
         let terminal = Terminal::spawn(command(), size, move |_| {
-            shells.all().remove(&id);
+            shells.all().remove(&ended);
             on_end();
         })?;
-        all.insert(agent_id.to_owned(), terminal.clone());
+        all.insert(key.clone(), terminal.clone());
         Ok(terminal)
     }
 
+    /// Ends all in the folder of an agent.
     pub fn close(&self, agent_id: &str) {
-        if let Ok(terminal) = self.get(agent_id) {
+        for (_, terminal) in self.of(agent_id) {
             terminal.hang_up();
         }
     }
@@ -100,44 +124,52 @@ impl Shells {
     }
 }
 
-/// Shows an agent's shell in a view, and starts it if there is none.
+#[tauri::command(async)]
+pub fn list_shells(shells: State<'_, Shells>, id: String) -> Vec<Shell> {
+    shells.of(&id).into_iter().map(|(number, terminal)| Shell { number, program: terminal.program() }).collect()
+}
+
+/// Shows a shell in a view, and starts it if there is none of that number.
 #[tauri::command(async)]
 pub fn open_shell(
     app: AppHandle,
     db: State<'_, Db>,
     shells: State<'_, Shells>,
     id: String,
+    number: u32,
     output: Channel<InvokeResponseBody>,
 ) -> AppResult<()> {
     let folder = agents::place(&db, &id)?.1;
-    let ended = id.clone();
+    let ended = Ended { agent_id: id.clone(), number };
     let on_end = move || announce(&app, SHELL_ENDED, ended);
-    let terminal = shells.open(&id, || command(&folder), Size { cols: 100, rows: 12 }, on_end)?;
+    let terminal = shells.open(&(id, number), || command(&folder), Size { cols: 100, rows: 12 }, on_end)?;
     terminal.attach(output.id(), move |bytes| output.send(InvokeResponseBody::Raw(bytes.to_vec())).is_ok());
     Ok(())
 }
 
 /// Ends the view and not the shell.
 #[tauri::command(async)]
-pub fn detach_shell(shells: State<'_, Shells>, id: String, view: u32) {
-    if let Ok(terminal) = shells.get(&id) {
+pub fn detach_shell(shells: State<'_, Shells>, id: String, number: u32, view: u32) {
+    if let Ok(terminal) = shells.get(&(id, number)) {
         terminal.detach(view);
     }
 }
 
 #[tauri::command(async)]
-pub fn write_shell(shells: State<'_, Shells>, id: String, keys: String) -> AppResult<()> {
-    shells.get(&id)?.write(keys.as_bytes())
+pub fn write_shell(shells: State<'_, Shells>, id: String, number: u32, keys: String) -> AppResult<()> {
+    shells.get(&(id, number))?.write(keys.as_bytes())
 }
 
 #[tauri::command(async)]
-pub fn resize_shell(shells: State<'_, Shells>, id: String, cols: u16, rows: u16) -> AppResult<()> {
-    shells.get(&id)?.resize(Size { cols, rows })
+pub fn resize_shell(shells: State<'_, Shells>, id: String, number: u32, cols: u16, rows: u16) -> AppResult<()> {
+    shells.get(&(id, number))?.resize(Size { cols, rows })
 }
 
 #[tauri::command(async)]
-pub fn close_shell(shells: State<'_, Shells>, id: String) {
-    shells.close(&id);
+pub fn close_shell(shells: State<'_, Shells>, id: String, number: u32) {
+    if let Ok(terminal) = shells.get(&(id, number)) {
+        terminal.hang_up();
+    }
 }
 
 #[cfg(test)]
@@ -181,24 +213,49 @@ mod tests {
     fn one_shell_serves_all_views_until_it_ends() {
         let dir = tempfile::tempdir().unwrap();
         let shells = Shells::default();
+        let key = ("a".to_owned(), 1);
         let (sender, ended) = mpsc::channel();
         let open = |sender: mpsc::Sender<()>| {
-            shells.open("a", || plain(dir.path()), Size::default(), move || sender.send(()).unwrap()).unwrap()
+            shells.open(&key, || plain(dir.path()), Size::default(), move || sender.send(()).unwrap()).unwrap()
         };
         let first = open(sender.clone());
         first.write(b"touch here; sleep 30\r").unwrap();
         until("it works in the folder", || dir.path().join("here").exists());
         assert_eq!(open(sender.clone()).pid(), first.pid());
         until("a command that runs is seen", || shells.busy_count() == 1);
+        until("and which one it is", || first.program().as_deref() == Some("sleep"));
 
         first.write(b"\x03").unwrap();
         until("it waits for the next command", || shells.busy_count() == 0);
+        assert_eq!(first.program().as_deref(), Some("zsh"));
         shells.close("a");
         ended.recv_timeout(Duration::from_secs(3)).expect("a shell ends when its terminal is closed");
-        assert!(shells.get("a").is_err());
+        assert!(shells.get(&key).is_err());
         let second = open(sender);
         assert_ne!(second.pid(), first.pid());
         second.write(b"exit\r").unwrap();
         ended.recv_timeout(LIMIT).unwrap();
+    }
+
+    #[test]
+    fn an_agents_folder_can_have_several_and_they_go_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let shells = Shells::default();
+        let open = |owner: &str, number| {
+            shells.open(&(owner.to_owned(), number), || plain(dir.path()), Size::default(), || {}).unwrap()
+        };
+        let numbers = |owner: &str| shells.of(owner).iter().map(|(number, _)| *number).collect::<Vec<_>>();
+        assert_ne!(open("a", 2).pid(), open("a", 1).pid());
+        open("b", 1);
+        assert_eq!((numbers("a"), numbers("b")), (vec![1, 2], vec![1]));
+
+        shells.get(&("a".to_owned(), 1)).unwrap().hang_up();
+        until("only that one ends", || numbers("a") == [2]);
+        open("a", 1);
+        shells.close("a");
+        until("all of the agent end", || numbers("a").is_empty());
+        assert_eq!(numbers("b"), [1]);
+        shells.close_all();
+        until("and at last the others", || numbers("b").is_empty());
     }
 }

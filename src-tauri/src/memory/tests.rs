@@ -107,6 +107,31 @@ fn a_project_never_learns_from_another() {
 }
 
 #[test]
+fn a_team_shares_what_each_of_it_found_out() {
+    let db = world();
+    run(
+        &db,
+        "INSERT INTO agents (id, name, project_id, account_id, execution_mode, lead_id, created_at, updated_at) VALUES
+             ('g4', 'Tester', 'p1', 'a1', 'shared', 'g1', '', ''), ('g5', 'DevOps', 'p1', 'a2', 'shared', 'g1', '', '');
+         INSERT INTO agent_sessions (id, agent_id, conversation_id, started_at, memory_at) VALUES
+             ('s4', 'g4', 'c4', '1', '1'), ('s5', 'g5', 'c5', '1', '1');",
+    );
+    let [tester, devops] = [("g4", "s4"), ("g5", "s5")].map(|(agent_id, session_id)| Scope { project_id: "p1", agent_id, session_id });
+    save(&db, &ONE, "discovery", "How tests run", "npm test needs no database.");
+    save(&db, &tester, "dead_end", "Fake clock", "It breaks the session store.");
+
+    let text = told(&db, &tester);
+    assert!(text.contains("## Your own notes, Tester") && text.contains("] Fake clock: It breaks"), "{text}");
+    assert!(text.contains("## What others of your team noted") && text.contains("Backend noted, How tests run"), "{text}");
+    for scope in [&ONE, &devops] {
+        assert!(told(&db, scope).contains("Tester noted, Fake clock"));
+    }
+    // One at work hears of it with its next message, and nobody else does at all.
+    assert!(context::at_prompt(&db, &devops).unwrap().is_some_and(|news| news.contains("Tester noted, Fake clock")));
+    assert_eq!(told(&db, &TWO), "");
+}
+
+#[test]
 fn a_fact_is_kept_once_and_can_be_replaced() {
     let db = world();
     let first = save(&db, &ONE, "progress", "Login", "The form is done, the API is next.");

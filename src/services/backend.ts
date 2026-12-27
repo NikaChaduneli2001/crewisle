@@ -19,8 +19,10 @@ import type {
   Project,
   Provider,
   Settings,
+  Shell,
   Sides,
   Since,
+  Team,
   Topic,
   Verdict,
 } from "../types";
@@ -76,6 +78,13 @@ export const setAgentModel = (id: string, model: string | null) => invoke<void>(
 export const setAgentEffort = (id: string, effort: Effort | null) => invoke<void>("set_agent_effort", { id, effort });
 export const removeAgent = (id: string, keepFiles: boolean) => invoke<void>("remove_agent", { id, keepFiles });
 
+/** A team goes by its lead. An agent without helpers has only its questions for the person there. */
+export const getTeam = (leadId: string) => invoke<Team>("get_team", { id: leadId });
+/** Tells all agents of a team that are running the same. */
+export const tellTeam = (leadId: string, words: string, files: string[] = []) =>
+  invoke<void>("tell_team", { id: leadId, words, files });
+export const answerQuestion = (id: number, answer: string) => invoke<void>("answer_question", { id, answer });
+
 export const listApprovals = () => invoke<Approval[]>("list_approvals");
 export const listDecisions = (limit: number, filter: { projectId?: string; agentId?: string } = {}) =>
   invoke<Decision[]>("list_decisions", { limit, ...filter });
@@ -121,12 +130,16 @@ export const saveFile = (id: string, path: string, text: string, version: string
 export const noteUnsaved = (count: number) => invoke<void>("note_unsaved", { count });
 export const getAgentGit = (id: string) => invoke<GitStatus>("get_agent_git", { id });
 
-/** The person's own shell in an agent's folder, which is started if there is none. */
-export const openShell = (id: string, output: Channel<ArrayBuffer>) => invoke<void>("open_shell", { id, output });
-export const detachShell = (id: string, view: number) => invoke<void>("detach_shell", { id, view });
-export const writeShell = (id: string, keys: string) => invoke<void>("write_shell", { id, keys });
-export const resizeShell = (id: string, cols: number, rows: number) => invoke<void>("resize_shell", { id, cols, rows });
-export const closeShell = (id: string) => invoke<void>("close_shell", { id });
+/** The person's own shells in an agent's folder. */
+export const listShells = (id: string) => invoke<Shell[]>("list_shells", { id });
+/** Starts the shell if there is none of that number. */
+export const openShell = (id: string, number: number, output: Channel<ArrayBuffer>) =>
+  invoke<void>("open_shell", { id, number, output });
+export const detachShell = (id: string, number: number, view: number) => invoke<void>("detach_shell", { id, number, view });
+export const writeShell = (id: string, number: number, keys: string) => invoke<void>("write_shell", { id, number, keys });
+export const resizeShell = (id: string, number: number, cols: number, rows: number) =>
+  invoke<void>("resize_shell", { id, number, cols, rows });
+export const closeShell = (id: string, number: number) => invoke<void>("close_shell", { id, number });
 
 /** Commands reject with `{ code, message }`; anything else is a failure of the bridge itself. */
 export function errorMessage(error: unknown): string {

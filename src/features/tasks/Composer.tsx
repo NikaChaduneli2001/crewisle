@@ -21,7 +21,9 @@ interface ComposerProps {
   autoFocus?: boolean;
   field?: RefObject<HTMLTextAreaElement | null>;
   /** What else is chosen for the task. */
-  children: ReactNode;
+  children?: ReactNode;
+  /** The same, but only while it is written, where one line has no room for all of it. */
+  more?: ReactNode;
 }
 
 /** The island a task is written on. */
@@ -116,6 +118,7 @@ export function Composer(props: ComposerProps) {
         )}
         <div className={`flex min-w-0 items-center gap-2 ${isSlim ? "" : "flex-1"}`}>
           {children}
+          {!isSlim && props.more}
           <AttachButton state={attachments} />
         </div>
         <button

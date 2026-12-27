@@ -125,9 +125,12 @@ const SELECT: &str = "SELECT m.id, m.layer, m.project_id, p.name AS project_name
     LEFT JOIN agent_sessions s ON s.id = m.learned_in
     LEFT JOIN agents learner ON learner.id = s.agent_id";
 
-/// Everything one agent may know: about the person, its project and itself.
+/// Everything one agent may know: about the person, its project and itself, and what others noted
+/// that work on the same task with it.
 const VISIBLE: &str = "(m.layer = 'global' OR (m.layer = 'project' AND m.project_id = ?1)
-        OR (m.layer = 'agent' AND m.agent_id = ?2))";
+        OR (m.layer = 'agent' AND m.agent_id IN (
+            SELECT other.id FROM agents me JOIN agents other ON ifnull(other.lead_id, other.id) = ifnull(me.lead_id, me.id)
+            WHERE me.id = ?2)))";
 
 fn from_row(row: &Row) -> rusqlite::Result<Entry> {
     Ok(Entry {
@@ -193,12 +196,14 @@ pub fn changed_since(db: &Database, scope: &Scope, since: &str) -> AppResult<Vec
     query(&connection, &rest, [scope.project_id, scope.agent_id, since])
 }
 
-/// The latest sessions in the agent's project, other than its present one.
+/// The latest sessions in the agent's project, other than its present one. What a helper did is
+/// part of what its lead did.
 pub fn recent_sessions(db: &Database, scope: &Scope, own: bool, limit: u32) -> AppResult<Vec<Entry>> {
     let connection = db.lock()?;
     query(
         &connection,
         "WHERE m.layer = 'session' AND m.project_id = ?1 AND (m.agent_id = ?2) = ?3 AND m.session_id != ?4
+               AND (?3 OR m.agent_id NOT IN (SELECT id FROM agents WHERE lead_id IS NOT NULL))
          ORDER BY m.updated_at DESC LIMIT ?5",
         params![scope.project_id, scope.agent_id, own, scope.session_id, limit],
     )
@@ -423,7 +428,12 @@ fn has_said(connection: &Connection, agent_id: &str, quote: &str) -> AppResult<b
         return Ok(false);
     }
     let mut statement =
-        connection.prepare("SELECT title FROM tasks WHERE agent_id = ?1 ORDER BY created_at DESC LIMIT 200")?;
+        connection.prepare(
+            "SELECT title, created_at FROM tasks WHERE agent_id = ?1 AND by_agent = 0
+             UNION ALL
+             SELECT text, created_at FROM team_messages WHERE recipient_id = ?1 AND sender = 'person' AND kind = 'answer'
+             ORDER BY created_at DESC LIMIT 200",
+        )?;
     let sent = statement.query_map([agent_id], |row| row.get::<_, String>(0))?;
     for text in sent {
         if format!(" {} ", plain(&text?)).contains(&format!(" {quote} ")) {

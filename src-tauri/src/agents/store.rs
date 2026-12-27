@@ -67,6 +67,10 @@ pub struct Agent {
     #[serde(skip)]
     pub config_dir: PathBuf,
     pub execution_mode: String,
+    /// The agent that brought it in for a part of its task. Both work in the same folder.
+    pub lead_id: Option<String>,
+    /// What in the task called for it.
+    pub purpose: Option<String>,
     pub worktree_path: Option<PathBuf>,
     pub branch: Option<String>,
     /// What it is started with. Without one the account's own default counts.
@@ -109,7 +113,7 @@ const SELECT: &str = "SELECT a.id, a.name, a.project_id, p.name, p.path, a.accou
            a.model, a.model_in_use, a.effort, a.effort_in_use,
            (SELECT model FROM agent_sessions
             WHERE agent_id = a.id AND conversation_id IS NOT NULL ORDER BY started_at DESC LIMIT 1),
-           c.provider
+           c.provider, a.lead_id, a.purpose
     FROM agents a JOIN projects p ON p.id = a.project_id JOIN accounts c ON c.id = a.account_id";
 
 fn from_row(row: &Row) -> rusqlite::Result<Agent> {
@@ -139,6 +143,8 @@ fn from_row(row: &Row) -> rusqlite::Result<Agent> {
         effort_in_use: row.get(19)?,
         conversation_model: row.get(20)?,
         provider: Provider::parse(&row.get::<_, String>(21)?),
+        lead_id: row.get(22)?,
+        purpose: row.get(23)?,
         connected: false,
         choice_waits: false,
         retrying: false,
@@ -168,18 +174,21 @@ pub struct NewAgent<'a> {
     pub model: Option<&'a str>,
     pub effort: Option<Effort>,
     pub worktree: Option<(&'a str, &'a str)>,
+    /// Who brought it in, and what for.
+    pub lead: Option<(&'a str, &'a str)>,
 }
 
 pub fn insert(db: &Database, new: &NewAgent) -> AppResult<()> {
     let (worktree_path, branch) = new.worktree.unzip();
+    let (lead_id, purpose) = new.lead.unzip();
     db.lock()?.execute(
         "INSERT INTO agents
              (id, name, project_id, account_id, execution_mode, worktree_path, branch, model, effort,
-              created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+              lead_id, purpose, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
         params![
             new.id, new.name, new.project_id, new.account_id, new.execution_mode, worktree_path, branch, new.model,
-            new.effort.map(Effort::as_str), now()
+            new.effort.map(Effort::as_str), lead_id, purpose, now()
         ],
     )?;
     Ok(())
@@ -228,9 +237,18 @@ pub fn set_status(db: &Database, id: &str, status: Status, activity: Option<&str
     Ok(())
 }
 
-/// Makes `title` the agent's task in its present session, unless it already is. Another that
-/// was still open is closed as cancelled.
+/// Makes the person's words the agent's task in its present session, unless they already are.
+/// Another that was still open is closed as cancelled.
 pub fn set_task(db: &Database, agent_id: &str, title: &str) -> AppResult<()> {
+    begin_task(db, agent_id, title, false)
+}
+
+/// The same for a task that another agent gave it.
+pub fn set_part(db: &Database, agent_id: &str, title: &str) -> AppResult<()> {
+    begin_task(db, agent_id, title, true)
+}
+
+fn begin_task(db: &Database, agent_id: &str, title: &str, by_agent: bool) -> AppResult<()> {
     const SESSION: &str = "SELECT id FROM agent_sessions WHERE agent_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1";
     let title = redact(title.trim());
     let mut connection = db.lock()?;
@@ -252,10 +270,10 @@ pub fn set_task(db: &Database, agent_id: &str, title: &str) -> AppResult<()> {
     )?;
     transaction.execute(
         &format!(
-            "INSERT INTO tasks (id, project_id, agent_id, session_id, title, status, created_at, updated_at)
-             SELECT ?2, project_id, id, ({SESSION}), ?3, 'active', ?4, ?4 FROM agents WHERE id = ?1"
+            "INSERT INTO tasks (id, project_id, agent_id, session_id, title, status, by_agent, created_at, updated_at)
+             SELECT ?2, project_id, id, ({SESSION}), ?3, 'active', ?5, ?4, ?4 FROM agents WHERE id = ?1"
         ),
-        params![agent_id, Uuid::new_v4().to_string(), title, now()],
+        params![agent_id, Uuid::new_v4().to_string(), title, now(), by_agent],
     )?;
     Ok(transaction.commit()?)
 }

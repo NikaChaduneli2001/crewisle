@@ -79,6 +79,16 @@ pub struct Settings {
     pub default_execution_mode: ExecutionMode,
     pub permissions: Permissions,
     pub island: Island,
+    /// Whether an agent may bring in others for parts of its task.
+    pub helpers: bool,
+    /// The model of those it brings in. Without one it is the same as its own.
+    pub helper_model: Option<String>,
+    pub helper_codex_model: Option<String>,
+    /// The same for a designer or a security audit on Claude, whose work shows more of what the model can do.
+    pub demanding_helper_model: Option<String>,
+    /// How much of an account's current limit, in percent, a task may use before the person is
+    /// asked whether anyone else may be brought in. Without a number nobody asks.
+    pub team_budget: Option<u32>,
     /// Whether agents add to the memory at all, and below what they may add. What is
     /// remembered already is given to them in any case.
     pub learn: bool,
@@ -110,6 +120,11 @@ impl Default for Settings {
             default_execution_mode: ExecutionMode::default(),
             permissions: Permissions::default(),
             island: Island::default(),
+            helpers: true,
+            helper_model: Some("sonnet".into()),
+            helper_codex_model: None,
+            demanding_helper_model: None,
+            team_budget: Some(15),
             learn: true,
             learn_about_you: true,
             learn_about_projects: true,
@@ -174,6 +189,14 @@ impl Settings {
         }
     }
 
+    pub fn helper_model(&self, provider: Provider, is_demanding: bool) -> Option<&str> {
+        match provider {
+            Provider::Claude if is_demanding => self.demanding_helper_model.as_deref(),
+            Provider::Claude => self.helper_model.as_deref(),
+            Provider::Codex => self.helper_codex_model.as_deref(),
+        }
+    }
+
     fn with(&self, key: &str, value: Value) -> serde_json::Result<Self> {
         let mut fields = serde_json::to_value(self)?;
         fields[key] = value;
@@ -183,9 +206,15 @@ impl Settings {
     fn validate(&self) -> AppResult<()> {
         validate::model(self.default_model.as_deref())?;
         validate::model(self.default_codex_model.as_deref())?;
+        validate::model(self.helper_model.as_deref())?;
+        validate::model(self.helper_codex_model.as_deref())?;
+        validate::model(self.demanding_helper_model.as_deref())?;
         validate::effort(Provider::Claude, self.default_effort)?;
         if self.keep_activity_days == Some(0) {
             return Err(AppError::Invalid("Activity is kept for at least a day".into()));
+        }
+        if self.team_budget.is_some_and(|percent| !(1..=100).contains(&percent)) {
+            return Err(AppError::Invalid("A task can use 1 to 100% of a limit".into()));
         }
         let mut paths = [&self.claude_path, &self.codex_path].into_iter().flatten();
         match paths.find(|path| !environment::is_executable(Path::new(path))) {
@@ -261,6 +290,7 @@ mod tests {
             serde_json::to_value(settings).unwrap(),
             json!({
                 "startPage": "agents", "defaultExecutionMode": "shared", "permissions": "destructive", "island": "always",
+                "helpers": true, "helperModel": "sonnet", "helperCodexModel": null, "demandingHelperModel": null, "teamBudget": 15,
                 "learn": true, "learnAboutYou": true, "learnAboutProjects": true, "learnFromWork": true,
                 "defaultModel": null, "defaultEffort": null, "defaultCodexModel": null, "defaultCodexEffort": null,
                 "notifyNeedsYou": true, "notifyDone": true, "notifyFailed": true,
@@ -289,6 +319,8 @@ mod tests {
             json!({ "startPage": "last_opened", "defaultExecutionMode": "yolo" }),
             json!({ "startPage": "last_opened", "unknown": 1 }),
             json!({ "startPage": "last_opened", "keepActivityDays": 0 }),
+            json!({ "startPage": "last_opened", "teamBudget": 0 }),
+            json!({ "startPage": "last_opened", "helperModel": "--print" }),
             json!({ "startPage": "last_opened", "defaultEffort": "ultracode" }),
             json!({ "startPage": "last_opened", "defaultEffort": "ultra" }),
             json!({ "startPage": "last_opened", "codexPath": "/nope/codex" }),

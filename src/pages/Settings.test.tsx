@@ -19,7 +19,7 @@ test("with Claude accounts only, nothing asks for Codex", async () => {
 test("agents of both kinds have defaults of their own", async () => {
   backend.accounts = [account("Work"), account("Personal", { provider: "codex" })];
   render(<SettingsPage />);
-  await screen.findByRole("option", { name: "GPT-6.2 Sol" });
+  await screen.findAllByRole("option", { name: "GPT-6.2 Sol" });
   fireEvent.change(screen.getByLabelText("Model of new Codex agents"), { target: { value: "gpt-5.5" } });
   await waitFor(() => expect(backend.settings.defaultCodexModel).toBe("gpt-5.5"));
   fireEvent.change(screen.getByLabelText("Effort of new Claude agents"), { target: { value: "max" } });
@@ -39,4 +39,30 @@ test("the program of either tool can be chosen", async () => {
   await waitFor(() => expect(backend.calls).toContainEqual(["update_settings", { patch: { codexPath: "/opt/codex" } }]));
   fireEvent.click(await screen.findByRole("button", { name: "Detect automatically" }));
   await waitFor(() => expect(backend.settings.codexPath).toBeNull());
+});
+
+test("that agents bring in others can be turned off", async () => {
+  render(<SettingsPage />);
+  fireEvent.click(await screen.findByLabelText("Agents bring in others"));
+  await waitFor(() => expect(backend.settings.helpers).toBe(false));
+  await waitFor(() => expect(screen.queryByLabelText("Model of those they bring in")).toBeNull());
+  expect(screen.queryByLabelText("A task may use")).toBeNull();
+});
+
+test("what helpers may cost can be chosen", async () => {
+  backend.accounts = [account("Work"), account("Personal", { provider: "codex" })];
+  render(<SettingsPage />);
+  const model = await screen.findByLabelText<HTMLSelectElement>("Model of Claude agents they bring in");
+  expect(model.value).toBe("sonnet");
+  fireEvent.change(model, { target: { value: "" } });
+  await waitFor(() => expect(backend.settings.helperModel).toBeNull());
+  expect(screen.getByLabelText<HTMLSelectElement>("Model of Codex agents they bring in").selectedOptions[0]!.text).toBe("Same as the lead");
+  const demanding = screen.getByLabelText<HTMLSelectElement>("Model for design and security");
+  expect(demanding.selectedOptions[0]!.text).toBe("Same as the lead");
+  fireEvent.change(demanding, { target: { value: "opus" } });
+  await waitFor(() => expect(backend.settings.demandingHelperModel).toBe("opus"));
+  fireEvent.change(screen.getByLabelText("A task may use"), { target: { value: "30" } });
+  await waitFor(() => expect(backend.settings.teamBudget).toBe(30));
+  fireEvent.change(screen.getByLabelText("A task may use"), { target: { value: "" } });
+  await waitFor(() => expect(backend.settings.teamBudget).toBeNull());
 });

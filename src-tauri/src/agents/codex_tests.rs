@@ -15,7 +15,7 @@ use axum::{
 use serde_json::{json, Value};
 
 use super::{
-    live_tests::{decision, has_tools, runtime_refuses_text, Sent, World},
+    live_tests::{decision, has_tools, next_step, runtime_refuses_text, Sent, Step, World},
     *,
 };
 use crate::environment;
@@ -23,7 +23,8 @@ use crate::environment;
 /// Answers the newest instruction. `RUN<command>` runs one, and `OUT<command>` outside of the
 /// sandbox. `PATCH<file>` changes a file, `ASK<question>` asks in passing, and `SLOW<>` thinks
 /// for a long time. `NOTE<kind|title|note|said>` remembers something. `DROP<n>` is answered only
-/// after it failed n times, and `LIMIT<>` never. Anything else, and every result, gets "All done.".
+/// after it failed n times, and `LIMIT<>` never. What `script` returns is carried out step by step.
+/// Anything else, and every result, gets "All done.".
 async fn responses(State(sent): State<Sent>, Json(body): Json<Value>) -> Response {
     let text = body["input"].to_string();
     let drops = text.split("DROP<").nth(1).and_then(|rest| rest.split('>').next()?.parse().ok());
@@ -45,9 +46,38 @@ async fn responses(State(sent): State<Sent>, Json(body): Json<Value>) -> Respons
     };
     let newest = ["RUN<", "OUT<", "PATCH<", "ASK<", "SLOW<", "NOTE<", "SAY<"].iter().filter_map(|word| Some((text.rfind(word)?, *word))).max();
     let newest = newest.filter(|(at, _)| has_tools(&body) && !text[*at..].contains("_call_output"));
+    let told = body["input"].as_array().into_iter().flatten().filter_map(|item| {
+        let is_result = item["type"].as_str().is_some_and(|kind| kind.ends_with("_call_output"));
+        let words = item["content"].as_array().filter(|_| item["role"] == "user").into_iter().flatten();
+        let words = words.filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n");
+        if is_result { Some(None) } else { Some(Some(words)).filter(|words| words != &Some(String::new())) }
+    });
+    let step = next_step(told.collect()).filter(|_| has_tools(&body));
     let item = if body["text"]["format"]["schema"].to_string().contains("outcome") {
         // Codex's reviewer judges what goes beyond the sandbox.
         message(&json!({ "risk_level": "low", "user_authorization": "high", "outcome": "allow", "rationale": "Fine." }).to_string())
+    } else if let Some(step) = step {
+        let script = match &step {
+            Step::Run(command) => format!("await tools.exec_command({})", json!({ "cmd": command })),
+            Step::Edit(path, text) => {
+                let patch = format!("*** Begin Patch\n*** Add File: {path}\n+{text}\n*** End Patch");
+                format!("await tools.apply_patch({})", json!(patch))
+            }
+            Step::Agent(..) => unreachable!("only Claude Code is told to do that"),
+            Step::Crew(tool, input) => format!("await tools.mcp__crewisle__{tool}({input})"),
+            Step::Think(time) => {
+                let time = *time;
+                let _ = tauri::async_runtime::spawn_blocking(move || thread::sleep(time)).await;
+                String::new()
+            }
+            Step::Say(_) => String::new(),
+        };
+        let id = Uuid::new_v4().simple().to_string();
+        match (script.is_empty(), step) {
+            (true, Step::Say(text)) => message(text),
+            (true, _) => message("All done."),
+            _ => json!({ "type": "custom_tool_call", "id": format!("c_{id}"), "call_id": id, "name": "exec", "input": format!("text({script});") }),
+        }
     } else if let Some((at, word)) = newest.filter(|(_, word)| *word != "SAY<") {
         let argument = text[at + word.len()..].split('>').next().unwrap_or_default();
         let mut direct = None;
@@ -108,7 +138,7 @@ async fn responses(State(sent): State<Sent>, Json(body): Json<Value>) -> Respons
     (limits, [(CONTENT_TYPE, "text/event-stream")], stream).into_response()
 }
 
-fn world(trusted: bool) -> World {
+pub(super) fn world(trusted: bool) -> World {
     let start = |_| {
         let chosen = env::var_os("CREWISLE_TEST_CODEX").map(PathBuf::from);
         format!("exec '{}' \"$@\"\n", chosen.or_else(|| environment::find("codex")).expect("Codex is installed").display())

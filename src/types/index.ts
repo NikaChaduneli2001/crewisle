@@ -19,6 +19,15 @@ export interface Settings {
   learnAboutYou: boolean;
   learnAboutProjects: boolean;
   learnFromWork: boolean;
+  /** Whether an agent may bring in others for its task. */
+  helpers: boolean;
+  /** The model of those it brings in. Null is the same as its own. */
+  helperModel: string | null;
+  helperCodexModel: string | null;
+  /** The same for a designer or a security audit on Claude. */
+  demandingHelperModel: string | null;
+  /** How much of a limit, in percent, a task may use before you are asked whether it may bring in more. Null never asks. */
+  teamBudget: number | null;
   /** The model of new Claude agents. Null leaves it to the account. */
   defaultModel: string | null;
   /** How hard they think. Null leaves it to the account and the model. */
@@ -33,6 +42,13 @@ export interface Settings {
   keepActivityDays: number | null;
   claudePath: string | null;
   codexPath: string | null;
+}
+
+/** A terminal of the person, one of those in an agent's folder. */
+export interface Shell {
+  number: number;
+  /** What runs in it now. */
+  program: string | null;
 }
 
 export interface Tool {
@@ -213,6 +229,38 @@ export interface Agent {
   question: string | null;
   /** Since when it waits for the person, with a question or a permission request. */
   waitingSince: string | null;
+  /** The agent that brought it in. Null for one that the person made. */
+  leadId: string | null;
+  /** What in the task called for it, in that one's words. */
+  purpose: string | null;
+}
+
+/** What the members of a team write each other and the person. */
+export interface Message {
+  id: number;
+  /** `created` is none: the sender brought the recipient in. */
+  kind: "created" | "task" | "question" | "answer" | "report" | "note";
+  sender: "person" | "agent" | "crewisle";
+  senderId: string | null;
+  senderName: string | null;
+  recipient: "person" | "agent" | "team";
+  recipientId: string | null;
+  recipientName: string | null;
+  replyTo: number | null;
+  text: string;
+  /** Answers to choose from. */
+  options: string[];
+  /** Someone still waits for what comes of it. */
+  isOpen: boolean;
+  isDelivered: boolean;
+  createdAt: string;
+}
+
+export interface Team {
+  /** The oldest first. */
+  messages: Message[];
+  /** Which agent changed a file last, by the file's path. */
+  files: Record<string, string>;
 }
 
 /** A copy of a picture or file that waits to be sent with a task. */

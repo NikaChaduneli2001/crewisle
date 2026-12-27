@@ -36,8 +36,8 @@ pub(super) type Sent = Arc<std::sync::Mutex<Vec<Value>>>;
 /// Answers the newest instruction. `RUN<command>` calls Bash, `ASK<>` asks a question and
 /// `SLOW<>` thinks for a long time. `BACK<command>` runs one in the background, and
 /// `NOTE<kind|title|note|said>` remembers something, and `READ<path>` reads a file. `BOTH<path>`
-/// asks and reads at once. `DROP<n>` is answered only after it failed n times. Anything else, and
-/// every tool result, gets "All done.".
+/// asks and reads at once. `DROP<n>` is answered only after it failed n times. What `script` returns
+/// is carried out step by step. Anything else, and every tool result, gets "All done.".
 async fn messages(State(sent): State<Sent>, Json(body): Json<Value>) -> Response {
     let text = body["messages"].to_string();
     let asked = |body: &Value| body["tools"].as_array().is_some_and(|tools| !tools.is_empty()) && body["messages"].to_string().contains("DROP<");
@@ -55,7 +55,37 @@ async fn messages(State(sent): State<Sent>, Json(body): Json<Value>) -> Response
     let has_tools = body["tools"].as_array().is_some_and(|tools| !tools.is_empty());
     let (mut block, mut delta, mut stop) =
         (json!({ "type": "text", "text": "" }), json!({ "type": "text_delta", "text": "All done." }), "end_turn");
-    if let Some((at, word)) = newest.filter(|(at, _)| has_tools && !text[*at..].contains("tool_result")) {
+    let told = body["messages"].as_array().into_iter().flatten().filter(|message| message["role"] == "user");
+    let told = told.flat_map(|message| match &message["content"] {
+        Value::Array(blocks) => blocks.iter().map(|block| block["text"].as_str().map(str::to_owned)).collect(),
+        text => vec![text.as_str().map(str::to_owned)],
+    });
+    if let Some(step) = next_step(told.collect()).filter(|_| has_tools) {
+        let (tool, input) = match step {
+            Step::Run(command) => ("Bash", json!({ "command": command, "description": "Test command" })),
+            Step::Edit(path, text) => ("Write", json!({ "file_path": path, "content": text })),
+            Step::Crew("create_helper", input) => ("mcp__crewisle__create_helper", input),
+            Step::Crew("message_agent", input) => ("mcp__crewisle__message_agent", input),
+            Step::Crew(_, input) => ("mcp__crewisle__ask_person", input),
+            Step::Agent(what, task) => {
+                let input = json!({ "description": what, "prompt": task, "subagent_type": "general-purpose", "run_in_background": true });
+                ("Agent", input)
+            }
+            Step::Think(time) => {
+                let _ = tauri::async_runtime::spawn_blocking(move || thread::sleep(time)).await;
+                ("", Value::Null)
+            }
+            Step::Say(text) => {
+                delta["text"] = json!(text);
+                ("", Value::Null)
+            }
+        };
+        if !tool.is_empty() {
+            block = json!({ "type": "tool_use", "id": format!("toolu_{}", Uuid::new_v4().simple()), "name": tool, "input": {} });
+            delta = json!({ "type": "input_json_delta", "partial_json": input.to_string() });
+            stop = "tool_use";
+        }
+    } else if let Some((at, word)) = newest.filter(|(at, _)| has_tools && !text[*at..].contains("tool_result")) {
         let argument = text[at + word.len()..].split('>').next().unwrap_or_default();
         let (tool, input) = match word {
             "RUN<" => ("Bash", json!({ "command": argument, "description": "Test command" })),
@@ -111,6 +141,38 @@ async fn messages(State(sent): State<Sent>, Json(body): Json<Value>) -> Response
     ([(CONTENT_TYPE, "text/event-stream")], stream).into_response()
 }
 
+/// What a stand-in model does for one answer.
+#[derive(Clone)]
+pub(super) enum Step {
+    Run(String),
+    Edit(String, &'static str),
+    /// A tool for a team, by its name.
+    Crew(&'static str, Value),
+    /// An agent of Claude Code's own, in the background.
+    Agent(&'static str, String),
+    /// Ends the turn after that long, or with these words.
+    Think(Duration),
+    Say(&'static str),
+}
+
+static SCRIPTS: std::sync::Mutex<Vec<Vec<Step>>> = std::sync::Mutex::new(Vec::new());
+
+/// Returns words that have a stand-in model take these steps, one for each answer.
+pub(super) fn script(steps: Vec<Step>) -> String {
+    let mut scripts = SCRIPTS.lock().unwrap();
+    scripts.push(steps);
+    format!("SCRIPT<{}>", scripts.len() - 1)
+}
+
+/// The step that is next in the latest script. `told` is what the model was told, in order, with
+/// nothing for the result of a tool. Without one it is another kind of instruction.
+pub(super) fn next_step(told: Vec<Option<String>>) -> Option<Step> {
+    let number = |text: &String| text.split("SCRIPT<").last().filter(|_| text.contains("SCRIPT<"))?.split('>').next()?.parse::<usize>().ok();
+    let (at, number) = told.iter().enumerate().rev().find_map(|(at, text)| Some((at, number(text.as_ref()?)?)))?;
+    let done = told[at..].iter().filter(|text| text.is_none()).count();
+    Some(SCRIPTS.lock().unwrap()[number].get(done).cloned().unwrap_or(Step::Say("All done.")))
+}
+
 /// Two projects, two accounts and a listening runtime.
 pub(super) struct World {
     pub db: Db,
@@ -121,7 +183,7 @@ pub(super) struct World {
     _dir: TempDir,
 }
 
-fn world(trusted: bool) -> World {
+pub(super) fn world(trusted: bool) -> World {
     let start = |port: u16| {
         let real = environment::find("claude").expect("Claude Code is installed");
         format!(
@@ -527,6 +589,15 @@ fn work_beside_a_request_does_not_hide_it() {
     assert!(agent.waiting_since.is_some() && runtime_refuses_text(&w, &id));
     report(json!({ "hook_event_name": "PreToolUse", "tool_name": "Glob", "tool_input": {} }));
     assert_eq!((w.get(&id).status, w.get(&id).question), (Status::Running, None));
+
+    // It has a notice of its own open, which is gone once it says that it is idle.
+    let notice = "Auto mode can't check actions in this session and needs your choice";
+    report(json!({ "hook_event_name": "Notification", "notification_type": "agent_needs_input", "message": notice }));
+    let agent = w.get(&id);
+    assert_eq!((agent.status, agent.question.as_deref()), (Status::WaitingApproval, Some(notice)));
+    assert!(agent.waiting_since.is_some() && runtime_refuses_text(&w, &id));
+    report(json!({ "hook_event_name": "Notification", "notification_type": "idle_prompt", "message": "Waits for you" }));
+    assert_eq!((w.get(&id).status, w.get(&id).question), (Status::WaitingInput, None));
 }
 
 #[test]
@@ -639,6 +710,23 @@ fn only_a_person_changes_the_task() {
     assert!(events.iter().any(|event| event.starts_with("agent.notified Background command")), "{events:#?}");
     assert_eq!(events.iter().filter(|event| event.starts_with("agent.instructed")).count(), 1);
     assert_eq!(w.get(&id).task.unwrap(), "BACK<sleep 2; touch later.txt>");
+}
+
+#[test]
+#[ignore = "runs the real Claude Code"]
+fn an_agent_of_its_own_in_the_background_belongs_to_the_task() {
+    let w = world(true);
+    let id = w.agent("a1", ExecutionMode::Shared);
+    let review = format!("Review it {}", script(vec![Step::Think(Duration::from_secs(3))]));
+    w.assign(&id, &format!("Go {}", script(vec![Step::Agent("Review the code", review), Step::Say("The review goes on")])));
+    let waits = "Waits for its background agent (Review the code)";
+    w.until(&id, "it waits", || w.get(&id).activity.as_deref() == Some(waits));
+    assert_eq!(w.get(&id).status, Status::Running);
+    w.until_status(&id, Status::Completed);
+    let events = w.events();
+    let place = |start: &str| events.iter().position(|event| event.starts_with(start)).unwrap();
+    assert!(place("agent.notified Agent \"Review the code\" finished") < place("agent.completed"), "{events:#?}");
+    assert_eq!(events.iter().filter(|event| event.starts_with("agent.completed")).count(), 1, "{events:#?}");
 }
 
 #[test]

@@ -75,6 +75,10 @@ impl Launch<'_> {
         if let Some(effort) = agent.effort {
             command.args(["--effort", effort.as_str()]);
         }
+        if agent.lead_id.is_some() {
+            // Its terminal is not where the person looks. It asks them through Crewisle instead.
+            command.args(["--disallowedTools", "AskUserQuestion"]);
+        }
         match self.permissions {
             Permissions::Destructive => command.args(["--permission-mode", "auto"]),
             Permissions::Ask => command.args(["--permission-mode", "manual"]),

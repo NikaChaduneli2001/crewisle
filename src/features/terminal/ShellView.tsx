@@ -7,16 +7,21 @@ const QUIET = 500;
 
 interface Props {
   agentId: string;
+  number: number;
+  /** Whether the keyboard is for this one, of those side by side. */
+  isActive: boolean;
   onProblem: (cause: unknown) => void;
   /** Called when a command may have changed something. */
   onSettled: () => void;
 }
 
-/** A window onto the person's own shell in an agent's folder. Closing it leaves the shell running. */
-export function ShellView({ agentId, onProblem, onSettled }: Props) {
+/** A window onto one of the person's own shells in an agent's folder. Closing it leaves the shell running. */
+export function ShellView({ agentId, number, isActive, onProblem, onSettled }: Props) {
   const container = useRef<HTMLDivElement>(null);
-  const latest = useRef({ onProblem, onSettled });
-  latest.current = { onProblem, onSettled };
+  const latest = useRef({ isActive, onProblem, onSettled });
+  latest.current = { isActive, onProblem, onSettled };
+  /** Known once it can be typed into. */
+  const focus = useRef<() => void>(null);
 
   useEffect(() => {
     const element = container.current;
@@ -25,15 +30,19 @@ export function ShellView({ agentId, onProblem, onSettled }: Props) {
     const { view, fit, host } = screen;
     let closed = false;
     const line = {
-      attach: openShell.bind(null, agentId),
-      detach: detachShell.bind(null, agentId),
-      write: writeShell.bind(null, agentId),
-      resize: resizeShell.bind(null, agentId),
+      attach: openShell.bind(null, agentId, number),
+      detach: detachShell.bind(null, agentId, number),
+      write: writeShell.bind(null, agentId, number),
+      resize: resizeShell.bind(null, agentId, number),
     };
     const connection = connect(screen, element, line, () => fit.fit());
     view.attachCustomKeyEventHandler((event) => !event.metaKey); // Mac shortcuts belong to the app.
     connection.attached.then(
-      () => !closed && view.focus(),
+      () => {
+        if (closed) return;
+        focus.current = () => view.focus();
+        if (latest.current.isActive) view.focus();
+      },
       (cause) => !closed && latest.current.onProblem(cause),
     );
 
@@ -52,13 +61,18 @@ export function ShellView({ agentId, onProblem, onSettled }: Props) {
 
     return () => {
       closed = true;
+      focus.current = null;
       clearTimeout(timer);
       sent.dispose();
       printed.dispose();
       connection.close();
       host.remove();
     };
-  }, [agentId]);
+  }, [agentId, number]);
 
-  return <div ref={container} className="h-full overflow-hidden" />;
+  useEffect(() => {
+    if (isActive) focus.current?.();
+  }, [isActive]);
+
+  return <div ref={container} className="unzoomed h-full overflow-hidden" />;
 }

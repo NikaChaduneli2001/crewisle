@@ -85,6 +85,6 @@ export function DiffView({ path, before, after, split, onEdit }: Props) {
   useLayoutEffect(() => shown.current?.update(before, after), [before, after]);
 
   return (
-    <div ref={place} aria-label={`Changes in ${path}`} role="region" className={`h-full ${split ? "overflow-y-auto" : ""}`} />
+    <div ref={place} aria-label={`Changes in ${path}`} role="region" className={`unzoomed h-full ${split ? "overflow-y-auto" : ""}`} />
   );
 }

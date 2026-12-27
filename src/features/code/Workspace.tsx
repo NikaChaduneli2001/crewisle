@@ -1,67 +1,80 @@
-import { Columns2, Rows2, SquareTerminal } from "lucide-react";
+import { SquareTerminal } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Button, Choice, Segments } from "../../components/Controls";
+import { Button, Choice, Segments, TOGGLE } from "../../components/Controls";
 import { Notice } from "../../components/Notice";
 import { useCommand } from "../../hooks/useCommand";
 import { useUnsaved } from "../../store/edits";
-import { showShell, useShellShown } from "../../store/shells";
+import { showShells, useShellShown } from "../../store/shells";
 import type { Agent, Since } from "../../types";
 import { ChangesPane } from "./ChangesPane";
 import { CodePane } from "./CodePane";
 import { Counts, UnsavedDot } from "./Counts";
+import { LayoutChoice, type Layout } from "./LayoutChoice";
 import { ShellPanel } from "./ShellPanel";
 import type { ChangesState } from "./useChanges";
 
 export type Tab = "conversation" | "changes" | "code";
-type Layout = "split" | "unified";
 
 const LAYOUT = "crewisle.diffLayout";
-const SINCE: Record<Since, string> = { task: "Since this task", commit: "Not committed", branch: "Whole branch" };
+export const SINCE: Record<Since, string> = { task: "Since this task", commit: "Not committed", branch: "Whole branch" };
 
 interface Props {
   agent: Agent;
   tab: Tab;
   onTab: (tab: Tab) => void;
   changes: ChangesState;
-  /** The conversation, which stays as it is while something else is shown. */
+  /** The file that was chosen, wherever that was. */
+  chosen?: string;
+  onChoose: (path: string) => void;
+  /** What the conversation is called. */
+  talk: ReactNode;
+  /** What else there is to choose while it is shown, beside the views and at the other end. */
+  choices?: ReactNode;
+  extras?: ReactNode;
+  /** Who waits for an answer that can only be given in the conversation, which it leads to. */
+  waiting?: { name: string; text: string; answer: () => void };
+  /** Stands at the left of the conversation, over the whole height. */
+  rail?: ReactNode;
+  /** The same at the right, with how wide it is. */
+  aside?: { width: string; content: ReactNode };
+  /** Stands below, whatever is shown. */
+  footer: ReactNode;
+  /** The conversation. It stays as it is while something else is shown, as do both sides of it. */
   children: ReactNode;
 }
 
+const FILLS = "min-h-0 min-w-0 flex-col";
+
 /** An agent's conversation, what it changed, and its code, of which one is shown. */
-export function Workspace({ agent, tab, onTab, changes, children }: Props) {
-  const [chosen, setChosen] = useState<string>();
+export function Workspace(props: Props) {
+  const { agent, tab, onTab, changes, chosen, onChoose, waiting, rail, aside, children } = props;
   const [layout, setLayout] = useState<Layout>(() => (localStorage.getItem(LAYOUT) === "unified" ? "unified" : "split"));
   const hasShell = useShellShown(agent.id);
   const hasUnsaved = useUnsaved(agent.id).length > 0;
   const isTalking = tab === "conversation";
   const isShellShown = hasShell && !isTalking;
   const { known, since, lacksStart } = changes;
-  const conversation = useRef<HTMLDivElement>(null);
+  const view = useRef<HTMLDivElement>(null);
 
   // Whatever is typed beside the code must not go to an agent that is out of sight.
   useEffect(() => {
     const focused = document.activeElement;
-    if (!isTalking && focused instanceof HTMLElement && conversation.current?.contains(focused)) focused.blur();
+    if (!isTalking && focused instanceof HTMLElement && focused.closest("[inert]") && view.current?.contains(focused)) {
+      focused.blur();
+    }
   }, [isTalking]);
 
   // Below the conversation it would change the size of the agent's terminal, which then draws
   // its last lines once more. So it is only beside the code.
   const toggleShell = useCallback(() => {
-    showShell(agent.id, !isShellShown);
+    showShells(agent.id, !isShellShown);
     if (isTalking) onTab("changes");
   }, [agent.id, isShellShown, isTalking, onTab]);
-  const hideShell = useCallback(() => showShell(agent.id, false), [agent.id]);
 
   useCommand("j", toggleShell);
 
-  const answer = () => {
-    onTab("conversation");
-    // It takes the focus once it is in sight.
-    setTimeout(() => conversation.current?.querySelector<HTMLElement>("textarea")?.focus());
-  };
-
   const open = (tab: Tab) => (path: string) => {
-    setChosen(path);
+    onChoose(path);
     onTab(tab);
   };
   const scopes = (["task", "commit", ...(agent.worktreePath ? ["branch"] : [])] as Since[]).filter(
@@ -75,7 +88,7 @@ export function Workspace({ agent, tab, onTab, changes, children }: Props) {
           value={tab}
           onChange={onTab}
           options={[
-            { value: "conversation", label: "Conversation" },
+            { value: "conversation", label: props.talk },
             {
               value: "changes",
               label: (
@@ -87,7 +100,9 @@ export function Workspace({ agent, tab, onTab, changes, children }: Props) {
             { value: "code", label: <>Code {hasUnsaved && <UnsavedDot />}</> },
           ]}
         />
+        {isTalking && props.choices}
         <span className="flex-1" />
+        {isTalking && props.extras}
         {tab === "changes" && known && (
           <>
             <Choice
@@ -96,17 +111,12 @@ export function Workspace({ agent, tab, onTab, changes, children }: Props) {
               options={scopes.map((scope) => [scope, SINCE[scope]] as const)}
               onChange={changes.setSince}
             />
-            <Segments
-              label="Layout"
+            <LayoutChoice
               value={layout}
               onChange={(next) => {
                 setLayout(next);
                 localStorage.setItem(LAYOUT, next);
               }}
-              options={[
-                { value: "split", label: <><Columns2 size={14} aria-hidden /> Split</> },
-                { value: "unified", label: <><Rows2 size={14} aria-hidden /> Unified</> },
-              ]}
             />
           </>
         )}
@@ -115,39 +125,53 @@ export function Workspace({ agent, tab, onTab, changes, children }: Props) {
           aria-pressed={isShellShown}
           title="A terminal in this folder (⌘J)"
           onClick={toggleShell}
-          className={`flex h-8 items-center gap-2 rounded-full px-3.5 font-medium ${
-            isShellShown ? "bg-white/14" : "bg-white/6 text-muted hover:text-ink"
-          }`}
+          className={TOGGLE}
         >
           <SquareTerminal size={14} aria-hidden />
           Terminal
         </button>
       </div>
-      {!isTalking && agent.question && (
+      {!isTalking && waiting && (
         <div
           role="status"
           className="mb-3 flex shrink-0 items-center justify-between gap-6 rounded-2xl bg-waiting/10 py-2.5 pr-2.5 pl-4"
         >
           <p className="min-w-0">
-            <span className="line-clamp-2 break-words text-waiting select-text">{agent.question}</span>
-            <span className="block text-muted">{agent.name} waits for your answer in the conversation.</span>
+            <span className="line-clamp-2 break-words text-waiting select-text">{waiting.text}</span>
+            <span className="block text-muted">{waiting.name} waits for your answer in the conversation.</span>
           </p>
-          <Button primary onClick={answer}>
+          <Button
+            primary
+            onClick={() => {
+              onTab("conversation");
+              waiting.answer();
+            }}
+          >
             Answer
           </Button>
         </div>
       )}
-      <div className="relative min-h-0 flex-1">
+      <div
+        ref={view}
+        className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto] gap-x-3.5"
+        style={{ gridTemplateColumns: `${rail ? "264px " : ""}minmax(0, 1fr)${aside ? ` ${aside.width}` : ""}` }}
+      >
         {/* Out of sight and not gone, so that the agent's terminal keeps its size. */}
-        <div
-          ref={conversation}
-          inert={!isTalking}
-          className={`absolute inset-0 flex flex-col ${isTalking ? "" : "invisible"}`}
-        >
+        {rail && (
+          <div inert={!isTalking} className={`relative z-1 col-1 row-span-2 row-start-1 flex pb-6 ${FILLS} ${isTalking ? "" : "invisible"}`}>
+            {rail}
+          </div>
+        )}
+        <div inert={!isTalking} className={`${rail ? "col-2" : "col-1"} row-1 flex ${FILLS} ${isTalking ? "" : "invisible"}`}>
           {children}
         </div>
+        {aside && (
+          <div inert={!isTalking} className={`relative z-1 -col-2 row-span-2 row-start-1 flex pb-6 ${FILLS} ${isTalking ? "" : "invisible"}`}>
+            {aside.content}
+          </div>
+        )}
         {!isTalking && (
-          <div className="absolute inset-0 flex flex-col">
+          <div className={`col-span-full row-1 flex ${FILLS}`}>
             {changes.error && <Notice>{changes.error}</Notice>}
             <div className="flex min-h-0 flex-1 overflow-hidden rounded-2xl bg-[#090c13] ring-1 ring-white/8 ring-inset">
               {tab === "changes" ? (
@@ -156,7 +180,7 @@ export function Workspace({ agent, tab, onTab, changes, children }: Props) {
                   changes={changes}
                   layout={layout}
                   chosen={chosen}
-                  onChoose={setChosen}
+                  onChoose={onChoose}
                   onWholeFile={open("code")}
                 />
               ) : (
@@ -164,14 +188,15 @@ export function Workspace({ agent, tab, onTab, changes, children }: Props) {
                   agentId={agent.id}
                   changes={changes}
                   chosen={chosen}
-                  onChoose={setChosen}
+                  onChoose={onChoose}
                   onOnlyChanges={open("changes")}
                 />
               )}
             </div>
-            {isShellShown && <ShellPanel agentId={agent.id} onHide={hideShell} onSettled={changes.reload} />}
+            {isShellShown && <ShellPanel key={agent.id} agentId={agent.id} onSettled={changes.reload} />}
           </div>
         )}
+        <div className={`row-2 min-w-0 ${!isTalking ? "col-span-full" : rail ? "col-2" : "col-1"}`}>{props.footer}</div>
       </div>
     </>
   );

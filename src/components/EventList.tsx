@@ -38,6 +38,7 @@ export function DayGroups<T extends { createdAt: string }>({ items, children }: 
 
 const TONES: Record<string, string> = {
   "agent.completed": "bg-ink",
+  "agent.reported": "bg-ink",
   "approval.requested": "bg-waiting",
   "agent.question": "bg-waiting",
   "agent.retrying": "bg-waiting",

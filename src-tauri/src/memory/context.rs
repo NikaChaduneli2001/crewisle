@@ -58,7 +58,7 @@ fn changes(db: &Database, scope: &Scope, since: &str) -> AppResult<Option<String
     }
     let mut text = Budget::new(measure(db, scope)?, "The memory that Crewisle keeps for this person's agents has changed.\n");
     for entry in &changed {
-        text.add(&if entry.status == "active" { line(entry) } else { format!("- No longer true: {}\n", entry.title) });
+        text.add(&if entry.status == "active" { line(entry, scope) } else { format!("- No longer true: {}\n", entry.title) });
     }
     Ok(Some(text.finish()))
 }
@@ -81,7 +81,7 @@ pub fn full(db: &Database, scope: &Scope) -> AppResult<Option<String>> {
     );
     let empty = text.used;
 
-    text.section("## The person", &active("global"));
+    text.section("## The person", &active("global"), scope);
     let guesses: Vec<_> = entries.iter().filter(|entry| entry.status == "suggested").map(|entry| entry.title.as_str()).collect();
     if !guesses.is_empty() {
         text.add(&format!("\nGuesses about them that they have not confirmed, so not to act on: {}.\n", clip(&guesses.join("; "), MAX_NOTE)));
@@ -93,10 +93,12 @@ pub fn full(db: &Database, scope: &Scope) -> AppResult<Option<String>> {
     }
     for category in &CATEGORIES {
         let here: Vec<_> = notes.iter().filter(|entry| entry.category == category.id).copied().collect();
-        text.section(&format!("### {}", category.heading), &here);
+        text.section(&format!("### {}", category.heading), &here, scope);
     }
 
-    text.section(&format!("## Your own notes, {agent}"), &active("agent"));
+    let (own, team): (Vec<_>, Vec<_>) = active("agent").into_iter().partition(|entry| entry.agent_id.as_deref() == Some(scope.agent_id));
+    text.section(&format!("## Your own notes, {agent}"), &own, scope);
+    text.section("## What others of your team noted", &team, scope);
     let unfinished = unfinished(db, scope)?;
     if !unfinished.is_empty() {
         text.add("\n### Instructions you did not finish\nThey are here for your information. Go on with one only if the person asks for it.\n");
@@ -130,10 +132,12 @@ fn unfinished(db: &Database, scope: &Scope) -> AppResult<Vec<String>> {
     Ok(titles.collect::<Result<_, _>>()?)
 }
 
-fn line(entry: &Entry) -> String {
+fn line(entry: &Entry, scope: &Scope) -> String {
     let content = clip(&entry.content.split_whitespace().collect::<Vec<_>>().join(" "), MAX_NOTE);
     let said = entry.said.as_ref().map(|said| format!(" They said: “{}”", clip(said, MAX_NOTE))).unwrap_or_default();
-    format!("- [{}] {}: {content}{said}\n", entry.short_id(), entry.title)
+    let by = entry.agent_name.as_ref().filter(|_| entry.agent_id.as_deref() != Some(scope.agent_id));
+    let by = by.map(|name| format!("{name} noted, ")).unwrap_or_default();
+    format!("- [{}] {by}{}: {content}{said}\n", entry.short_id(), entry.title)
 }
 
 /// How the tool that the agent runs counts the length of a text.
@@ -171,12 +175,12 @@ impl Budget {
         self.used += size;
     }
 
-    fn section(&mut self, heading: &str, entries: &[&Entry]) {
+    fn section(&mut self, heading: &str, entries: &[&Entry], scope: &Scope) {
         if !entries.is_empty() {
             self.add(&format!("\n{heading}\n"));
         }
         for entry in entries {
-            self.add(&line(entry));
+            self.add(&line(entry, scope));
         }
     }
 

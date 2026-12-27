@@ -25,6 +25,14 @@ struct Snapshot: Decodable, Equatable {
 
     var done: [Agent] { agents.filter { finished.contains($0.id) } }
 
+    /// The only ones there are, if they are one team. A lead brings in no more than have a dot each.
+    var onlyTeam: Team? {
+        let teams = Team.all(agents)
+        return teams.count == 1 && !teams[0].helpers.isEmpty ? teams[0] : nil
+    }
+
+    func lead(of agent: Agent) -> Agent? { agent.leadId.flatMap { id in agents.first { $0.id == id } } }
+
     /// Of the agent that matters most. It is `sleeping` if none does anything.
     var mood: Mascot.Mood {
         [.waiting, .working, .idle].first { mood in agents.contains { $0.mood == mood } } ?? .sleeping
@@ -38,8 +46,26 @@ struct Snapshot: Decodable, Equatable {
     }
 }
 
+/// An agent with those that it has brought in for its task, if there are any.
+struct Team: Identifiable {
+    let lead: Agent
+    let helpers: [Agent]
+
+    var id: String { lead.id }
+    var agents: [Agent] { [lead] + helpers }
+
+    /// A helper whose lead is not among them stands for itself.
+    static func all(_ agents: [Agent]) -> [Team] {
+        let ids = Set(agents.map(\.id))
+        return agents.filter { $0.leadId.map { !ids.contains($0) } ?? true }
+            .map { lead in Team(lead: lead, helpers: agents.filter { $0.leadId == lead.id }) }
+    }
+}
+
 struct Agent: Decodable, Equatable, Identifiable {
     let id: String
+    /// The agent that brought it in.
+    let leadId: String?
     let name: String
     let project: String
     let account: String
@@ -47,19 +73,30 @@ struct Agent: Decodable, Equatable, Identifiable {
     let task: String?
     let activity: String?
     let status: Status
-    /// What it asks in its terminal, where it is also answered.
+    /// What it asks, in one line.
     let question: String?
+    /// The same in full, if it can be answered here. Anything else is answered in its terminal.
+    let ask: Ask?
     let waitingSince: String?
     let requests: [Request]
 
     var isWaiting: Bool { !requests.isEmpty || question != nil }
     var label: String { question != nil && requests.isEmpty ? "Has a question" : status.label }
+    /// It can go on beside its question.
+    var color: Color { isWaiting ? .waiting : status.color }
 
     var mood: Mascot.Mood {
         if isWaiting { return .waiting }
         if status.isWorking { return .working }
         return status == .waitingInput || status == .waitingApproval ? .idle : .sleeping
     }
+}
+
+struct Ask: Decodable, Equatable, Identifiable {
+    let id: Int
+    let text: String
+    /// What to choose from. It would take the first one itself.
+    let options: [String]
 }
 
 struct Request: Decodable, Equatable, Identifiable {
@@ -113,6 +150,7 @@ extension Color {
     static let running = Color(hex: 0x74DCFF)
     static let waiting = Color(hex: 0xFFC773)
     static let failed = Color(hex: 0xFF7A87)
+    static let added = Color(hex: 0x7FE3AC)
     static let canvas = Color(hex: 0x05070C)
 
     init(hex: UInt32) {
@@ -123,6 +161,8 @@ extension Color {
 
 enum Action: Int32 {
     case openApp, openAgent, approve, reject
+    /// With the question and the number of the option.
+    case answer
     /// These stay here in the island.
     case hide, seen
 }

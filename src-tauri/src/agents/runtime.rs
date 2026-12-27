@@ -2,7 +2,7 @@
 //! terminal shows, into statuses, activity and permission requests.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -22,11 +22,16 @@ use super::{
     attachments::{self, Attachments},
     command::{Launch, Task},
     permissions, process_info,
+    repeats::{Outcome, Repeats},
     store::{self, Agent, Status},
+    team::{self, Over},
     transcript::{self, News, Transcript},
 };
 use crate::{
-    accounts::{self, limits},
+    accounts::{
+        self,
+        limits::{self, Limit},
+    },
     activity::{self, NewEvent},
     changes::Snapshots,
     cli::{self, Cli, Provider},
@@ -81,15 +86,34 @@ struct Inner {
     /// Of the terminal that was looked at last. The next one starts with it, since a tool that
     /// is resized while it draws leaves traces.
     size: Mutex<Size>,
+    teams: Teams,
+    /// The app is about to end, so nothing is started any more.
+    closing: AtomicBool,
+}
+
+/// What agents that work together need of each other.
+#[derive(Default)]
+pub(super) struct Teams {
+    /// Held while one of them uses a tool for its team.
+    pub(super) turn: Mutex<()>,
+    /// The agents that something is being typed for.
+    pub(super) delivering: Mutex<HashSet<String>>,
+    /// Which agent is changing a file now, by its team and the file.
+    pub(super) claims: Mutex<HashMap<(String, String), String>>,
+    /// How much of an account's limit was used when a team began with what the person last said,
+    /// by the team and the account.
+    pub(super) used_before: Mutex<HashMap<(String, String), Limit>>,
 }
 
 pub struct Session {
     id: String,
-    agent_id: String,
-    project_id: String,
-    account_id: String,
-    provider: Provider,
-    cwd: String,
+    pub(super) agent_id: String,
+    /// The agent that brought it in, if one did.
+    pub(super) lead_id: Option<String>,
+    pub(super) project_id: String,
+    pub(super) account_id: String,
+    pub(super) provider: Provider,
+    pub(super) cwd: String,
     started_at: String,
     /// What it was started with.
     model: Option<String>,
@@ -103,33 +127,51 @@ pub struct Session {
     pausing: AtomicBool,
     /// Codex's record of the conversation, once it is known where that is.
     transcript: Mutex<Option<Transcript>>,
-    live: Mutex<Live>,
+    pub(super) live: Mutex<Live>,
 }
 
 impl Session {
+    /// The id of the agent that leads its team, which is itself if it was not brought in.
+    pub(super) fn team(&self) -> &str {
+        self.lead_id.as_deref().unwrap_or(&self.agent_id)
+    }
+
+    /// Whether it is stopped only to be started again.
+    pub(super) fn is_paused(&self) -> bool {
+        self.pausing.load(Ordering::Relaxed)
+    }
+
     fn scope(&self) -> Scope<'_> {
         Scope { project_id: &self.project_id, agent_id: &self.agent_id, session_id: &self.id }
     }
 }
 
-struct Live {
-    status: Status,
+pub(super) struct Live {
+    pub(super) status: Status,
     /// The tool has reported in, so its prompt is open and typed text goes to it.
     ready: bool,
+    /// It is in the middle of a turn. One that waits for its team has a status that looks like it.
+    pub(super) working: bool,
+    /// The first message of its team that was typed for it and that it has not read yet, or
+    /// `i64::MAX` if that is from the person.
+    pub(super) unread: Option<i64>,
+    /// What it has done since the person gave it its present task.
+    pub(super) steps: u32,
+    pub(super) repeats: Repeats,
     /// What it waits with, apart from a permission request that is known here.
-    question: Option<Question>,
+    pub(super) question: Option<Question>,
     ended: bool,
-    last_report: Instant,
+    pub(super) last_report: Instant,
     last_key: Option<Instant>,
     /// Something is typed into the prompt that has not been sent.
-    draft: bool,
+    pub(super) draft: bool,
     /// How often in a row it was told to go on, and what it waits with now.
     retries: u32,
     retry: Option<Retry>,
     /// Whether Codex has a reviewer of its own judge what goes beyond the sandbox.
     reviewed: bool,
-    /// What it asked in passing. Its turn goes on and ends without the answer.
-    asked: Option<String>,
+    /// What it asked in passing, or could not get done. Its turn goes on and ends without the answer.
+    pub(super) asked: Option<String>,
     /// The command that the person has just allowed, which Codex may ask about once more.
     allowed: Option<String>,
 }
@@ -139,8 +181,8 @@ struct Retry {
     error: String,
 }
 
-/// Something that is answered in the agent's terminal.
-struct Question {
+/// Something that the person has to answer. Unless it is a message, that is in the agent's terminal.
+pub(super) struct Question {
     text: String,
     asked_at: String,
     /// The agent's until it is answered.
@@ -153,6 +195,8 @@ struct Question {
     touched: bool,
     /// When Ctrl-C was pressed last.
     cancelled: Option<Instant>,
+    /// The message that it is, if it was asked through Crewisle. The agent goes on beside it.
+    pub(super) message: Option<i64>,
 }
 
 impl Question {
@@ -165,7 +209,12 @@ impl Question {
             in_prompt: false,
             touched: false,
             cancelled: None,
+            message: None,
         }
+    }
+
+    pub(super) fn of_message(id: i64, text: &str, asked_at: &str) -> Self {
+        Self { message: Some(id), in_prompt: true, asked_at: asked_at.into(), ..Self::new(text) }
     }
 
     fn of_tool(tool: &str, text: &str) -> Self {
@@ -176,6 +225,7 @@ impl Question {
     /// began at the same time, go on beside an open question.
     fn is_over(&self, hook: &str, tool: &str, of_helper: bool) -> bool {
         match hook {
+            _ if self.message.is_some() => false,
             // A reminder about it.
             "Notification" => false,
             "SessionStart" | "PreToolUse" | "PermissionRequest" | "PermissionDenied" => {
@@ -261,6 +311,8 @@ pub enum Reply {
     Context(String),
     /// Has Claude Code ask the person before it goes on, and says why.
     Ask(&'static str),
+    /// The call is not carried out, and the agent is told why.
+    Deny(String),
     Waiting { decision: oneshot::Receiver<bool>, open: OpenRequest },
     /// The person has said yes to this already.
     Allowed,
@@ -278,12 +330,12 @@ impl Drop for OpenRequest {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// For work that nobody waits for: the state on screen is right, only the record is not.
-fn keep<T>(result: AppResult<T>) {
+pub(super) fn keep<T>(result: AppResult<T>) {
     if let Err(error) = result {
         eprintln!("Could not record an agent's state: {error}");
     }
@@ -305,7 +357,21 @@ impl Runtime {
             attachments: Attachments::new(attachments),
             snapshots: Snapshots::new(snapshots),
             size: Mutex::default(),
+            teams: Teams::default(),
+            closing: AtomicBool::new(false),
         }))
+    }
+
+    pub(super) fn db(&self) -> &Db {
+        &self.0.db
+    }
+
+    pub(super) fn teams(&self) -> &Teams {
+        &self.0.teams
+    }
+
+    pub(super) fn is_closing(&self) -> bool {
+        self.0.closing.load(Ordering::Relaxed)
     }
 
     /// Opens the hook server that agents report to.
@@ -342,6 +408,7 @@ impl Runtime {
             )?;
         }
         self.0.attachments.clear()?;
+        self.disband_all()?;
         store::settle_after_restart(db)
     }
 
@@ -376,7 +443,7 @@ impl Runtime {
         lock(&self.0.sessions).get(agent_id).cloned()
     }
 
-    fn running(&self, agent_id: &str) -> Option<Arc<Session>> {
+    pub(super) fn running(&self, agent_id: &str) -> Option<Arc<Session>> {
         self.session(agent_id).filter(|session| !lock(&session.live).ended)
     }
 
@@ -405,6 +472,13 @@ impl Runtime {
             wait.since = since.min(std::mem::take(&mut wait.since));
         }
         waiting
+    }
+
+    /// The messages with which agents ask the person, by agent.
+    pub(super) fn asked_here(&self) -> Vec<(String, i64)> {
+        let asks = |session: &Session| lock(&session.live).question.as_ref().and_then(|question| question.message);
+        let sessions = lock(&self.0.sessions);
+        sessions.iter().filter_map(|(agent_id, session)| Some((agent_id.clone(), asks(session)?))).collect()
     }
 
     pub fn is_retrying(&self, agent_id: &str) -> bool {
@@ -465,6 +539,7 @@ impl Runtime {
         let session = Arc::new(Session {
             id: session_id,
             agent_id: agent.id.clone(),
+            lead_id: agent.lead_id.clone(),
             project_id: agent.project_id.clone(),
             account_id: agent.account_id.clone(),
             provider: agent.provider,
@@ -481,6 +556,10 @@ impl Runtime {
             live: Mutex::new(Live {
                 status: Status::Starting,
                 ready: false,
+                working: false,
+                unread: None,
+                steps: 0,
+                repeats: Repeats::default(),
                 question: None,
                 ended: false,
                 last_report: Instant::now(),
@@ -551,6 +630,7 @@ impl Runtime {
 
     /// Ends every agent, all at once. Used when the app quits.
     pub fn stop_all(&self) {
+        self.0.closing.store(true, Ordering::Relaxed);
         let ids: Vec<_> = lock(&self.0.sessions).keys().cloned().collect();
         thread::scope(|scope| {
             for id in &ids {
@@ -596,14 +676,21 @@ impl Runtime {
         self.event(&session, kind, &summary, false);
         lock(&session.live).ended = true;
         self.changed(AGENTS_CHANGED);
+        if session.lead_id.is_none() {
+            if !session.is_paused() {
+                self.lead_ended(agent_id);
+            }
+        } else if before != Status::Completed && !session.is_paused() {
+            self.is_out(&session, if stopped { "was stopped" } else { "has ended unexpectedly" });
+        }
     }
 
-    fn changed(&self, event: &'static str) {
+    pub(super) fn changed(&self, event: &'static str) {
         (self.0.notify)(event);
     }
 
     /// While an agent waits for the person, what goes on beside that does not hide it.
-    fn update(&self, session: &Session, status: Status, activity: Option<&str>) {
+    pub(super) fn update(&self, session: &Session, status: Status, activity: Option<&str>) {
         let waits = {
             let mut live = lock(&session.live);
             if live.ended {
@@ -622,7 +709,7 @@ impl Runtime {
         self.changed(AGENTS_CHANGED);
     }
 
-    fn event(&self, session: &Session, kind: &str, summary: &str, inferred: bool) {
+    pub(super) fn event(&self, session: &Session, kind: &str, summary: &str, inferred: bool) {
         keep(activity::record(
             &self.0.db,
             &NewEvent {
@@ -702,6 +789,9 @@ impl Runtime {
             Ok(true) => self.changed(ACCOUNTS_CHANGED),
             result => keep(result),
         }
+        if working {
+            self.count_from_here(session);
+        }
     }
 
     /// Follows Codex's record of the conversation, which another can take the place of.
@@ -743,6 +833,7 @@ impl Runtime {
                     if is_news.fold(false, |any, one| any | one) {
                         self.changed(ACCOUNTS_CHANGED);
                     }
+                    self.count_from_here(session);
                 }
                 News::Failed { message, passes: true } => self.retry_later(session, &message),
                 News::Failed { message, .. } => self.failed(session, &message),
@@ -759,13 +850,23 @@ impl Runtime {
             self.follow(session, Path::new(text("transcript_path")));
         }
         let (hook, tool, input) = (text("hook_event_name"), text("tool_name"), &payload["tool_input"]);
-        let first = {
+        let (first, answered) = {
             let mut live = lock(&session.live);
             live.last_report = Instant::now();
-            live.question.take_if(|question| question.is_over(hook, tool, of_helper));
-            !std::mem::replace(&mut live.ready, true)
+            let answered = live.question.take_if(|question| question.is_over(hook, tool, of_helper)).is_some();
+            if matches!(hook, "PreToolUse" | "PostToolUse" | "PostToolUseFailure") && !of_helper {
+                live.working = true;
+                // Claude Code reads what was typed meanwhile along with what the call has returned.
+                if hook != "PreToolUse" && session.provider == Provider::Claude {
+                    live.unread = None;
+                }
+            }
+            (!std::mem::replace(&mut live.ready, true), answered)
         };
-        // Looking something up or noting it is no step of the work.
+        if answered {
+            self.ask_next(session); // It can have asked something else before that.
+        }
+        // Looking something up, noting it or writing to someone is no step of the work.
         if hook != "PermissionRequest" && memory::tools::is_own(tool) {
             return Reply::Received;
         }
@@ -786,42 +887,76 @@ impl Runtime {
                 };
                 if is_open {
                     self.update(session, Status::WaitingInput, Some("Ready for instructions"));
+                    self.ask_next(session);
                 }
                 return told.map_or(Reply::Received, |told| self.tell(told));
             }
             "UserPromptSubmit" if of_helper => {}
             "UserPromptSubmit" => {
-                // A word to an agent in the middle of its work belongs to the same task.
-                let is_new = !matches!(lock(&session.live).status, Status::Running | Status::WaitingApproval);
-                self.expire_requests(session);
                 let prompt = text("prompt");
-                let retries = {
+                let words = attachments::words(prompt);
+                let notice = describe::notice(prompt).map(describe::short);
+                let letter = team::letter_from(&words);
+                let by_person = prompt != GO_ON && notice.is_none() && letter.is_none();
+                self.expire_requests(session);
+                let (is_new, is_task, retries) = {
                     let mut live = lock(&session.live);
-                    (live.draft, live.retry, live.asked, live.allowed) = (false, None, None, None);
+                    (live.draft, live.retry, live.allowed) = (false, None, None);
+                    // Claude Code says so when something is sent, and reads it with the next result
+                    // or in a turn after this one. Codex says so when it reads it.
+                    if !std::mem::replace(&mut live.working, true) || session.provider == Provider::Codex {
+                        live.unread = None;
+                    } else if by_person {
+                        live.unread = live.unread.or(Some(i64::MAX));
+                    }
                     if prompt != GO_ON {
                         live.retries = 0;
                     }
-                    live.retries
+                    match letter {
+                        Some("the person") => live.repeats.forget(),
+                        Some(_) => live.repeats.allow_one(),
+                        None if by_person => live.repeats.forget(),
+                        None => {}
+                    }
+                    // A word to an agent in the middle of its work belongs to the same task, and
+                    // so does the answer to what it asked.
+                    let answers = by_person && live.question.take_if(|question| question.message.is_some()).is_some();
+                    let is_new = by_person && !answers && !matches!(live.status, Status::Running | Status::WaitingApproval);
+                    if by_person {
+                        live.asked = None;
+                    }
+                    if is_new {
+                        live.steps = 0;
+                    }
+                    (is_new, by_person && !answers && !words.starts_with('/'), live.retries)
                 };
                 if prompt == GO_ON {
                     self.update(session, Status::Running, Some("Working"));
                     self.event(session, "agent.retried", &format!("Told to go on, {retries} of {MAX_RETRIES}"), false);
-                } else if let Some(notice) = describe::notice(prompt).map(describe::short) {
+                } else if let Some(notice) = notice {
                     self.update(session, Status::Running, Some(&notice));
                     self.event(session, "agent.notified", &notice, false);
+                } else if let Some(from) = letter {
+                    let summary = if from == "the person" { "Has your answer".into() } else { format!("Message from {from}") };
+                    self.update(session, Status::Running, Some(&summary));
+                    self.event(session, "team.told", &summary, false);
+                    return self.tell(memory::context::at_prompt(&self.0.db, &session.scope()));
                 } else {
                     if is_new {
                         self.begin_changes(session);
+                        self.forget_edits(session);
                     }
-                    let words = attachments::words(prompt);
                     keep(store::set_task(&self.0.db, &session.agent_id, &words));
+                    self.heard(session, &words);
                     self.update(session, Status::Running, Some("Working"));
                     self.event(session, "agent.instructed", &describe::short(&words), false);
                     let note = self.0.attachments.note(&session.agent_id, prompt);
                     let changes = memory::context::at_prompt(&self.0.db, &session.scope());
-                    return self.tell(changes.map(|changes| match (note, changes) {
-                        (Some(note), Some(changes)) => Some(format!("{note}\n\n{changes}")),
-                        (note, changes) => note.or(changes),
+                    // A command of the tool's own says itself who does what.
+                    let choice = is_task.then(|| self.choice(session)).flatten();
+                    return self.tell(changes.map(|changes| {
+                        let told: Vec<_> = [note, self.roster(session), choice, changes].into_iter().flatten().collect();
+                        (!told.is_empty()).then(|| told.join("\n\n"))
                     }));
                 }
             }
@@ -838,6 +973,13 @@ impl Runtime {
             }
             "PostToolUse" if describe::is_question_aside(tool) => {}
             "PreToolUse" => {
+                if let Some(why) = self.refusal(session, payload) {
+                    let summary = format!("Not done. {}", describe::activity(tool, input, &session.cwd));
+                    self.update(session, Status::Running, Some(&summary));
+                    self.event(session, "tool.blocked", &summary, false);
+                    return Reply::Deny(why);
+                }
+                lock(&session.live).steps += 1;
                 self.update(session, Status::Running, Some(&describe::activity(tool, input, &session.cwd)));
                 match (destroys(session, tool, payload), session.provider) {
                     (Some(what), Provider::Claude) => return Reply::Ask(what),
@@ -871,6 +1013,12 @@ impl Runtime {
                 };
                 self.update(session, Status::Running, Some(&summary));
                 self.event(session, kind, &summary, false);
+                if hook == "PostToolUse" && describe::edits_files(tool) {
+                    self.note_edit(session, input);
+                }
+                if let Some(hint) = self.note_outcome(session, payload) {
+                    return Reply::Context(hint);
+                }
             }
             // Auto mode's safety check refused. The agent is told why and goes on without it.
             "PermissionDenied" => {
@@ -881,15 +1029,31 @@ impl Runtime {
             "Notification" => match text("notification_type") {
                 // Sent when a prompt has been open for a while. Without a request here, the
                 // terminal has one that Crewisle took for answered.
-                "permission_prompt" if !self.has_request(session) && lock(&session.live).question.is_none() => {
+                "permission_prompt" if !self.has_request(session) && !asks_in_terminal(session) => {
                     let question = "Asks for permission in the terminal";
                     self.ask(session, Question { status: Status::WaitingApproval, ..Question::new(question) });
                     self.event(session, "agent.question", question, false);
                 }
-                "idle_prompt" if lock(&session.live).status == Status::Running => {
-                    self.update(session, Status::WaitingInput, Some(text("message")));
+                // A notice of Claude Code's own that keeps the call from being carried out, such as
+                // that auto mode can't check it. Like a request it is over with a choice or Esc.
+                "agent_needs_input" if !self.has_request(session) && !asks_in_terminal(session) => {
+                    let question = text("message");
+                    self.ask(session, Question { status: Status::WaitingApproval, ..Question::new(question) });
+                    self.event(session, "agent.question", question, false);
                 }
-                "elicitation_dialog" => {
+                // It is at its prompt, so nothing else is open there any more.
+                "idle_prompt" => {
+                    let is_over = |question: &mut Question| question.message.is_none() && question.tool.is_none();
+                    let closed = lock(&session.live).question.take_if(is_over).is_some();
+                    if closed || self.is_at_work(session) {
+                        lock(&session.live).working = false;
+                        self.update(session, Status::WaitingInput, Some(text("message")));
+                    }
+                    if closed {
+                        self.ask_next(session);
+                    }
+                }
+                "elicitation_dialog" | "elicitation_url_dialog" => {
                     self.ask(session, Question::new(text("message")));
                     self.event(session, "agent.question", text("message"), false);
                 }
@@ -898,16 +1062,7 @@ impl Runtime {
             "Stop" => {
                 self.expire_requests(session);
                 lock(&session.live).retries = 0;
-                keep(store::finish_task(&self.0.db, &session.agent_id, true, text("last_assistant_message")));
-                let message = describe::short(text("last_assistant_message"));
-                let summary = if message.is_empty() { "Finished" } else { &message };
-                let asked = lock(&session.live).asked.take();
-                match &asked {
-                    Some(question) => self.ask(session, Question { in_prompt: true, ..Question::new(question) }),
-                    None => self.update(session, Status::Completed, Some(summary)),
-                }
-                self.event(session, "agent.completed", summary, false);
-                self.sum_up(session);
+                self.turn_ended(session, text("last_assistant_message"), describe::aside(payload).as_deref());
             }
             "StopFailure" => {
                 self.expire_requests(session);
@@ -925,20 +1080,126 @@ impl Runtime {
                 while let Some(pending) = self.take_request(|pending| pending.session_id == session.id) {
                     self.settle(&pending.approval, "rejected", Some(Via::Terminal), false);
                 }
-                self.update(session, Status::WaitingInput, Some("Interrupted"));
-                self.event(session, "agent.interrupted", "Interrupted in the terminal", false);
+                self.interrupted(session, false);
             }
             _ => {}
         }
         Reply::Received
     }
 
+    /// Takes in that the agent has said its last word for now. Its work is over with that, unless
+    /// it waits for someone or has something to read.
+    fn turn_ended(&self, session: &Arc<Session>, said: &str, aside: Option<&str>) {
+        let quiet = match self.turn_over(session, said, aside) {
+            Over::Reads => {
+                self.update(session, Status::Running, Some("Has a message to read"));
+                return self.look_again(session, said, aside);
+            }
+            Over::Waits(what) => return self.update(session, Status::Running, Some(&what)),
+            Over::Done { quiet } => quiet,
+        };
+        keep(store::finish_task(&self.0.db, &session.agent_id, true, said));
+        let message = describe::short(&describe::plain(said));
+        let summary = if message.is_empty() { "Finished" } else { &message };
+        let asked = lock(&session.live).asked.take();
+        match &asked {
+            Some(question) => self.ask(session, Question { in_prompt: true, ..Question::new(question) }),
+            None => self.update(session, Status::Completed, Some(summary)),
+        }
+        self.event(session, if quiet { "agent.reported" } else { "agent.completed" }, summary, false);
+        self.sum_up(session);
+        if session.lead_id.is_none() && asked.is_none() {
+            self.dismiss(&session.agent_id);
+        }
+    }
+
+    /// What was typed for the agent at the very end of its turn has to begin another one. If
+    /// nothing happens, it was read before, and the turn was the last.
+    fn look_again(&self, session: &Arc<Session>, said: &str, aside: Option<&str>) {
+        let (runtime, session, said, aside) = (self.clone(), session.clone(), said.to_owned(), aside.map(String::from));
+        let ended_at = lock(&session.live).last_report;
+        thread::spawn(move || loop {
+            thread::sleep(INTERRUPT_SETTLES);
+            {
+                let mut live = lock(&session.live);
+                if live.ended || live.last_report != ended_at {
+                    return;
+                }
+                if session.terminal.quiet_for() > INTERRUPT_QUIET {
+                    live.unread = None;
+                    drop(live);
+                    return runtime.turn_ended(&session, &said, aside.as_deref());
+                }
+            }
+        });
+    }
+
+    /// Whether it is in the middle of a turn, as far as is known.
+    fn is_at_work(&self, session: &Session) -> bool {
+        let live = lock(&session.live);
+        live.working && live.status == Status::Running
+    }
+
+    fn interrupted(&self, session: &Session, inferred: bool) {
+        {
+            let mut live = lock(&session.live);
+            (live.working, live.unread) = (false, None);
+        }
+        self.update(session, Status::WaitingInput, Some("Interrupted"));
+        self.event(session, "agent.interrupted", "Interrupted in the terminal", inferred);
+    }
+
+    /// Why a call must not be carried out, if so: it never works, or another agent is at the file.
+    fn refusal(&self, session: &Session, payload: &Value) -> Option<String> {
+        let (tool, input) = (payload["tool_name"].as_str().unwrap_or_default(), &payload["tool_input"]);
+        let by = payload["agent_id"].as_str();
+        let stuck = lock(&session.live).repeats.refusal(by, tool, input);
+        if let Some(why) = stuck {
+            // If it ends its turn without having asked anyone, the person has to know.
+            if session.lead_id.is_none() {
+                let what = describe::activity(tool, input, &session.cwd);
+                lock(&session.live).asked = Some(format!("Could not get any further. This never worked: {what}"));
+            }
+            return Some(why);
+        }
+        let why = self.claim(session, tool, input)?;
+        let hint = lock(&session.live).repeats.note(by, tool, input, Outcome::Failed(&why));
+        Some(hint.map_or(why.clone(), |hint| format!("{why} {hint}")))
+    }
+
+    /// Takes note of how a call has ended, and returns what to tell the agent about it, if anything.
+    fn note_outcome(&self, session: &Session, payload: &Value) -> Option<String> {
+        let (tool, input) = (payload["tool_name"].as_str().unwrap_or_default(), &payload["tool_input"]);
+        if payload["is_interrupt"] == true || describe::is_question(tool) {
+            return None;
+        }
+        let said = |key: &str| payload[key].as_str().map_or_else(|| payload[key].to_string(), str::to_owned);
+        let (error, response) = (said("error"), said("tool_response"));
+        let outcome = match session.provider {
+            _ if payload["hook_event_name"] == "PostToolUseFailure" => Outcome::Failed(&error),
+            Provider::Claude => Outcome::Worked(&response),
+            Provider::Codex => Outcome::Printed(&response),
+        };
+        let mut live = lock(&session.live);
+        if describe::edits_files(tool) && !matches!(outcome, Outcome::Failed(_)) {
+            live.repeats.changed();
+        }
+        live.repeats.note(payload["agent_id"].as_str(), tool, input, outcome)
+    }
+
     fn failed(&self, session: &Session, error: &str) {
         let summary = describe::short(error);
+        {
+            let mut live = lock(&session.live);
+            (live.working, live.unread) = (false, None);
+        }
         self.update(session, Status::Failed, Some(&summary));
         keep(store::finish_task(&self.0.db, &session.agent_id, false, &summary));
         self.event(session, "agent.error", &summary, false);
         self.sum_up(session);
+        if session.lead_id.is_some() {
+            self.is_out(session, &format!("has stopped with an error: {summary}"));
+        }
     }
 
     /// Has the agent go on in a moment, in the same conversation. It is told to look at what is
@@ -947,6 +1208,7 @@ impl Runtime {
         let at = Instant::now();
         let retries = {
             let mut live = lock(&session.live);
+            live.working = false;
             if live.retries < MAX_RETRIES {
                 live.retries += 1;
                 live.retry = Some(Retry { at, error: error.into() });
@@ -978,7 +1240,7 @@ impl Runtime {
         });
     }
 
-    fn ask(&self, session: &Session, mut question: Question) {
+    pub(super) fn ask(&self, session: &Session, mut question: Question) {
         let (status, text) = (question.status, question.text.clone());
         {
             let mut live = lock(&session.live);
@@ -1077,7 +1339,9 @@ impl Runtime {
                 // Rejecting in the terminal also ends the turn. Rejecting from here does not.
                 let stopped = status == "rejected" && via == Some(Via::Terminal);
                 if stopped {
-                    lock(&session.live).question = None;
+                    let mut live = lock(&session.live);
+                    live.question.take_if(|question| question.message.is_none());
+                    live.working = false;
                 }
                 let status = if stopped { Status::WaitingInput } else { Status::Running };
                 self.update(&session, status, None);
@@ -1117,7 +1381,7 @@ impl Runtime {
         let pressed = Instant::now();
         // A terminal also reports things by itself, such as that it has the focus.
         let is_text = keys.starts_with(PASTE_START) || keys.starts_with(|c: char| !c.is_control());
-        let (status, question, given_up) = {
+        let (status, working, question, given_up) = {
             let mut live = lock(&session.live);
             live.last_key = Some(pressed);
             let question = live.question.as_mut().map(|question| (question.press(keys, pressed), question.asked_at.clone()));
@@ -1129,7 +1393,7 @@ impl Runtime {
             }
             // The person takes over.
             let given_up = if is_text || matches!(keys, "\x1b" | "\x03") { live.retry.take() } else { None };
-            (live.status, question, given_up)
+            (live.status, live.working && live.status != Status::WaitingApproval, question, given_up)
         };
         session.terminal.write(keys.as_bytes())?;
         if let Some(retry) = given_up {
@@ -1158,20 +1422,19 @@ impl Runtime {
             thread::spawn(move || {
                 thread::sleep(ANSWER_SETTLES);
                 if runtime.close_question(&session, &asked_at) {
-                    runtime.update(&session, Status::WaitingInput, Some("Interrupted"));
-                    runtime.event(&session, "agent.interrupted", "Interrupted in the terminal", true);
+                    runtime.interrupted(&session, true);
+                    runtime.ask_next(&session);
                 }
             });
-        } else if status == Status::Running && interrupts {
+        } else if interrupts && working {
             thread::spawn(move || {
                 thread::sleep(INTERRUPT_SETTLES);
                 let idle = {
                     let live = lock(&session.live);
-                    live.status == Status::Running && live.last_report < pressed
+                    live.working && live.last_report < pressed
                 };
                 if idle && session.terminal.quiet_for() > INTERRUPT_QUIET {
-                    runtime.update(&session, Status::WaitingInput, Some("Interrupted"));
-                    runtime.event(&session, "agent.interrupted", "Interrupted in the terminal", true);
+                    runtime.interrupted(&session, true);
                 }
             });
         }
@@ -1222,6 +1485,11 @@ impl Runtime {
         }
         Ok(session)
     }
+}
+
+/// Whether something in the agent's terminal waits for the person already.
+fn asks_in_terminal(session: &Session) -> bool {
+    lock(&session.live).question.as_ref().is_some_and(|question| question.message.is_none())
 }
 
 /// Whether a key picks an answer in Claude Code's own prompts.

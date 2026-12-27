@@ -6,7 +6,7 @@ mod snapshots;
 
 use std::{
     collections::{BTreeSet, HashMap},
-    fs,
+    fmt, fs,
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -75,6 +75,33 @@ pub struct Change {
     /// In lines. Absent for what is not text.
     added: Option<u64>,
     removed: Option<u64>,
+}
+
+impl Change {
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    #[cfg(test)]
+    pub fn new(path: &str, added: u64, removed: u64) -> Self {
+        Self { path: path.into(), old_path: None, kind: Kind::Modified, added: Some(added), removed: Some(removed) }
+    }
+}
+
+/// As one line for an agent, such as `src/mail.js (new, +14 -0)`.
+impl fmt::Display for Change {
+    fn fmt(&self, to: &mut fmt::Formatter) -> fmt::Result {
+        match (self.kind, &self.old_path) {
+            (Kind::Added, _) => write!(to, "{} (new", self.path)?,
+            (Kind::Deleted, _) => write!(to, "{} (deleted", self.path)?,
+            (Kind::Renamed, Some(old)) => write!(to, "{} (was {old}", self.path)?,
+            _ => write!(to, "{} (changed", self.path)?,
+        }
+        match (self.added, self.removed) {
+            (Some(added), Some(removed)) => write!(to, ", +{added} -{removed})"),
+            _ => write!(to, ")"),
+        }
+    }
 }
 
 /// One file before and after.
@@ -151,6 +178,15 @@ fn list(snapshots: &Snapshots, agent: &Agent, folder: &Path, since: Since) -> Ap
     let (count, added, removed) = (files.len(), sum(|file| file.added), sum(|file| file.removed));
     files.truncate(MAX_CHANGES);
     Ok(Changes::Known { since, files, count, added, removed })
+}
+
+/// What was changed since an agent's task began, by whomever, and how many lines that are in all.
+/// Nothing if that is not known, as without Git.
+pub fn since_task(snapshots: &Snapshots, agent: &Agent, folder: &Path) -> Option<(Vec<Change>, u64)> {
+    match list(snapshots, agent, folder, Since::Task) {
+        Ok(Changes::Known { since: Since::Task, files, added, removed, .. }) => Some((files, added + removed)),
+        _ => None,
+    }
 }
 
 /// Reads the list of files, and the list with their lines that comes after it.

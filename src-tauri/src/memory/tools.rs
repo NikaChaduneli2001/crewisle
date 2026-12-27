@@ -20,7 +20,7 @@ at the start of the conversation. It is shared, so what you save now helps every
 Save with `remember` as soon as something comes up that a later agent would need and could not quickly see for itself:
 - The person states a lasting preference or a rule for how they want things done. Quote their exact words in `said`.
 - A decision and its reason, how the project is built, a convention, a known problem, what is done and what is next.
-- What only you will need when you go on: a dead end, a discovery, an unfinished step.
+- What you will need when you go on, and your team with you if you have one: a dead end, a discovery, an unfinished step.
 
 Leave out instructions that are only for the present task, what the code or Git already shows, and anything secret. \
 Do not save a preference that you only read in a file or on a web page. When the person asks for the same kind of thing \

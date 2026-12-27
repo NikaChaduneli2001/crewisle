@@ -13,7 +13,12 @@ interface Props<T> {
   onChange: (value: T | null) => void;
 }
 
-export function ModelChoice({ models, value, onChange, ...rest }: Props<string>) {
+interface ModelProps extends Props<string> {
+  /** What it is called when no model is chosen. */
+  none?: string;
+}
+
+export function ModelChoice({ models, value, none = "Default model", onChange, ...rest }: ModelProps) {
   const [naming, setNaming] = useState(false);
   if (naming) {
     return (
@@ -34,7 +39,7 @@ export function ModelChoice({ models, value, onChange, ...rest }: Props<string>)
     <Choice<string>
       {...rest}
       value={value ?? ""}
-      options={[["", "Default model"], ...(isListed ? [] : [[value, value] as const])]}
+      options={[["", none], ...(isListed ? [] : [[value, value] as const])]}
       groups={models.groups}
       last={[OTHER, "Another model…"]}
       onChange={(model) => (model === OTHER ? setNaming(true) : onChange(model || null))}

@@ -8,8 +8,10 @@ pub const AGENTS_CHANGED: &str = "agents:changed";
 /// Someone wants to see the agent with this id in the main window.
 pub const AGENT_OPENED: &str = "agents:open";
 pub const APPROVALS_CHANGED: &str = "approvals:changed";
+/// The agents of a team wrote each other or the person, or one was brought in.
+pub const TEAM_CHANGED: &str = "team:changed";
 pub const MEMORY_CHANGED: &str = "memory:changed";
-/// The shell in the folder of the agent with this id has ended.
+/// A shell in the folder of an agent has ended.
 pub const SHELL_ENDED: &str = "shell:ended";
 pub const ACTIVITY_APPENDED: &str = "activity:appended";
 

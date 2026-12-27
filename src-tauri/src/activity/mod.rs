@@ -61,7 +61,7 @@ impl Topic {
             Self::Problems => "'tool.failed', 'tool.blocked', 'agent.failed', 'agent.error', 'agent.disconnected'",
             Self::Progress => {
                 "'agent.started', 'agent.resumed', 'agent.instructed', 'agent.notified', 'agent.interrupted', 'agent.completed', \
-                 'agent.stopped', 'agent.failed', 'agent.error'"
+                 'agent.reported', 'agent.stopped', 'agent.failed', 'agent.error', 'team.created', 'team.told'"
             }
         }
     }

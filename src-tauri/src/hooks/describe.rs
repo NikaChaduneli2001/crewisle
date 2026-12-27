@@ -20,6 +20,17 @@ pub fn edits_files(tool: &str) -> bool {
     matches!(tool, "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "apply_patch")
 }
 
+/// The files that such a call would change, as it names them.
+pub fn files(input: &Value) -> Vec<&str> {
+    let one = input["file_path"].as_str().or(input["notebook_path"].as_str());
+    let patch = input["command"].as_str().unwrap_or_default().lines();
+    let named = patch.filter_map(|line| {
+        let line = line.strip_prefix("*** ")?;
+        line.strip_prefix("Move to: ").or_else(|| line.split_once(" File: ").map(|(_, path)| path))
+    });
+    one.into_iter().chain(named.map(str::trim)).collect()
+}
+
 pub struct Request {
     pub title: String,
     pub detail: String,
@@ -80,6 +91,29 @@ pub fn notice(prompt: &str) -> Option<&str> {
     let report = prompt.trim_start().strip_prefix("<task-notification>")?;
     let summary = report.split_once("<summary>").and_then(|(_, rest)| rest.split_once("</summary>"));
     Some(summary.map_or("A background task reported back", |(summary, _)| summary.trim()))
+}
+
+/// The agents that Claude Code itself still has at work when a turn ends. It goes on by itself once
+/// they are done. A command in the background can be a server that never ends, and does not count.
+pub fn aside(stop: &Value) -> Option<String> {
+    let tasks = stop["background_tasks"].as_array().into_iter().flatten();
+    let agents: Vec<_> = tasks.filter(|task| matches!(task["type"].as_str(), Some("subagent" | "workflow"))).collect();
+    match agents[..] {
+        [] => None,
+        [one] => Some(match one["description"].as_str().map(short).filter(|what| !what.is_empty()) {
+            Some(what) => format!("its background agent ({what})"),
+            None => "its background agent".into(),
+        }),
+        _ => Some(format!("its {} background agents", agents.len())),
+    }
+}
+
+/// `text` without what makes words bold, code or a heading, for where it is shown as it is.
+pub fn plain(text: &str) -> String {
+    let text = text.trim_start();
+    let heading = text.trim_start_matches('#');
+    let text = if heading.len() < text.len() && heading.starts_with(' ') { heading.trim_start() } else { text };
+    text.split('`').enumerate().map(|(at, part)| if at % 2 == 0 { part.replace("**", "") } else { part.to_owned() }).collect()
 }
 
 /// The first line of `text`, cut to a length that fits a list.
@@ -160,6 +194,16 @@ mod tests {
         let more = "*** Begin Patch\n*** Delete File: old.rs\n*** Add File: new.rs\n+x\n*** End Patch";
         assert_eq!(activity("apply_patch", &json!({ "command": more }), "/p"), "Delete: old.rs and 1 more file");
         assert_eq!(activity("apply_patch", &Value::Null, "/p"), "Edit: files");
+        let moved = json!({ "command": "*** Begin Patch\n*** Update File: a.rs\n*** Move to: b.rs\n@@\n*** Add File: c\n" });
+        assert_eq!(files(&moved), ["a.rs", "b.rs", "c"]);
+        assert_eq!(files(&json!({ "file_path": "/p/a.rs", "content": "*** Add File: x" })), ["/p/a.rs"]);
+    }
+
+    #[test]
+    fn what_makes_words_bold_code_or_a_heading_is_left_out() {
+        assert_eq!(plain("**3 tests** pass, see `src/**/*.ts`"), "3 tests pass, see src/**/*.ts");
+        assert_eq!(plain("\n## The `lock` is done\nIt works."), "The lock is done\nIt works.");
+        assert_eq!(plain("#12 is fixed"), "#12 is fixed");
     }
 
     #[test]

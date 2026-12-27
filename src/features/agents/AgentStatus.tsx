@@ -51,4 +51,11 @@ export function StatusText({ agent }: { agent: Agent }) {
   return time ? `${label}, ${time}` : label;
 }
 
+/** The same in a sentence about it. */
+export function WaitingText({ agent, name }: { agent: Agent; name: string }) {
+  const time = useWaited(agent.waitingSince);
+  const what = agent.status === "waiting_approval" ? "waits for approval" : agent.question ? "has a question" : "waits for you";
+  return `${name} ${what}${time ? `, ${time}` : ""}`;
+}
+
 export const isWorking = (status: Status) => status === "running" || status === "starting";
