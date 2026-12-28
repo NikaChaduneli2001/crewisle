@@ -482,6 +482,47 @@ fn agents_on_one_project_run_side_by_side_and_resume() {
     w.until_status(&one, Status::Completed);
 }
 
+/// Has an agent begin a new conversation, leave it with nothing in it, and go back to the one before.
+pub(super) fn begins_anew_and_goes_back(w: &World, id: &str) {
+    let ready = || w.until(id, "it is ready", || w.get(id).activity.as_deref() == Some("Ready for instructions"));
+    let has_said = |sent: &str| sent.contains("All done.");
+    w.sent_for(id, "The first SAY<>");
+    let first = w.get(id).conversation.unwrap();
+
+    start_anew(&w.db, &w.runtime, id).unwrap();
+    ready();
+    let agent = w.get(id);
+    assert!(agent.connected && !agent.can_resume && agent.task.is_none(), "{agent:#?}");
+    w.runtime.stop(id).unwrap();
+    start(&w.db, &w.runtime, id, false, None).unwrap();
+    ready();
+    let sent = w.sent_for(id, "The second SAY<>");
+    assert!(!has_said(&last_words(&sent)), "it does not know what was said before: {sent}");
+    let second = w.get(id).conversation.unwrap();
+    assert_ne!(first, second);
+
+    w.press(id, &format!("/resume {first}"));
+    w.press(id, "\r");
+    thread::sleep(Duration::from_secs(3));
+    let sent = w.sent_for(id, "The third SAY<>");
+    assert!(has_said(&last_words(&sent)) && sent.contains("The first SAY<>"), "{sent}");
+    assert_eq!(w.get(id).conversation.unwrap(), first);
+}
+
+/// What was said by the model in what it is asked with, and nothing that it is told of the memory.
+fn last_words(sent: &str) -> String {
+    let body: Value = serde_json::from_str(sent).unwrap();
+    let said = body["messages"].as_array().or(body["input"].as_array()).unwrap();
+    said.iter().filter(|it| it["role"] == "assistant").map(Value::to_string).collect()
+}
+
+#[test]
+#[ignore = "runs the real Claude Code"]
+fn a_new_conversation_leaves_the_old_one_to_go_back_to() {
+    let w = world(true);
+    begins_anew_and_goes_back(&w, &w.agent("a1", ExecutionMode::Shared));
+}
+
 fn trust(w: &World, id: &str) {
     w.until(id, "it asks or reports", || w.screen(id).contains("trust") || w.get(id).status != Status::Starting);
     if w.get(id).status == Status::Starting {

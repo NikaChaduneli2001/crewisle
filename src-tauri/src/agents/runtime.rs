@@ -573,7 +573,7 @@ impl Runtime {
             }),
         });
         let pid_start = process_info::started_at(pid);
-        let recorded = store::start_session(&self.0.db, &session.id, agent, pid, pid_start.as_deref());
+        let recorded = store::start_session(&self.0.db, &session.id, agent, conversation.is_none(), pid, pid_start.as_deref());
         sessions.insert(agent.id.clone(), session.clone());
         drop(sessions);
         if let Err(error) = recorded {
@@ -874,7 +874,8 @@ impl Runtime {
         let told = (hook == "SessionStart")
             .then(|| memory::context::at_start(&self.0.db, &session.scope(), text("session_id"), text("source")));
         if first || matches!(hook, "SessionStart" | "UserPromptSubmit") {
-            keep(store::set_conversation(&self.0.db, &session.id, text("session_id")));
+            let is_empty = hook == "SessionStart" && matches!(text("source"), "startup" | "clear");
+            keep(store::set_conversation(&self.0.db, &session.id, text("session_id"), is_empty));
         }
 
         match hook {

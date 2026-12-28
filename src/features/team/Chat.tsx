@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef } from "react";
 import type { Agent, Message } from "../../types";
 import { Mark, nameOf, writerOf } from "./members";
 import { MessageText } from "./MessageText";
-import { shown, threadsOf, type Show } from "./talk";
+import { isNewConversation, shown, threadsOf, type Show } from "./talk";
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
@@ -57,14 +57,26 @@ export function MessageRow({ message, team }: { message: Message; team: Agent[] 
   );
 }
 
+const LINE =
+  "flex items-center gap-3 text-faint before:h-px before:min-w-4 before:flex-1 before:bg-line after:h-px after:min-w-4 after:flex-1 after:bg-line";
+
 /** That someone was brought in, and what in the task called for it. */
 const BroughtIn = ({ message, team }: { message: Message; team: Agent[] }) => (
-  <p className="flex items-center gap-3 text-faint before:h-px before:min-w-4 before:flex-1 before:bg-line after:h-px after:min-w-4 after:flex-1 after:bg-line">
+  <p className={LINE}>
     <span className="flex max-w-[80%] min-w-0 items-baseline gap-2">
       <Plus size={13} aria-hidden className="shrink-0 self-start translate-y-[3px]" />
       <span className="min-w-0 text-muted select-text">
         {senderOf(message, team)} brought in <b className="font-semibold text-ink">{recipientOf(message, team)}</b>: {message.text}
       </span>
+      <Time at={message.createdAt} />
+    </span>
+  </p>
+);
+
+const BeganAnew = ({ message }: { message: Message }) => (
+  <p className={LINE}>
+    <span className="flex items-baseline gap-2">
+      <b className="font-semibold text-ink">{message.text}</b>
       <Time at={message.createdAt} />
     </span>
   </p>
@@ -111,6 +123,8 @@ export function Chat({ messages, team, show }: { messages: Message[]; team: Agen
       {threads.map(({ first, replies }) =>
         first.kind === "created" ? (
           <BroughtIn key={first.id} message={first} team={team} />
+        ) : isNewConversation(first) ? (
+          <BeganAnew key={first.id} message={first} />
         ) : (
           <div key={first.id} className="space-y-3.5">
             <MessageRow message={first} team={team} />

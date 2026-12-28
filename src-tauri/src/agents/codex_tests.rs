@@ -15,7 +15,7 @@ use axum::{
 use serde_json::{json, Value};
 
 use super::{
-    live_tests::{decision, has_tools, next_step, runtime_refuses_text, Sent, Step, World},
+    live_tests::{begins_anew_and_goes_back, decision, has_tools, next_step, runtime_refuses_text, Sent, Step, World},
     *,
 };
 use crate::environment;
@@ -302,6 +302,13 @@ fn codex_agents_run_side_by_side_and_resume() {
     let sent = w.sent_for(&one, "Say hello");
     assert!(sent.contains("account.txt"), "the conversation goes on");
     assert_eq!(w.get(&one).conversation.unwrap(), conversation);
+}
+
+#[test]
+#[ignore = "runs the real Codex"]
+fn a_new_conversation_of_codex_leaves_the_old_one_to_go_back_to() {
+    let w = world(true);
+    begins_anew_and_goes_back(&w, &w.agent("a1", ExecutionMode::Shared));
 }
 
 #[test]

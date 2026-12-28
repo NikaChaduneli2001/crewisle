@@ -82,6 +82,7 @@ pub struct Agent {
     pub effort_in_use: Option<String>,
     pub status: Status,
     pub activity: Option<String>,
+    /// What it was last asked for, unless a new conversation has begun since.
     pub task: Option<String>,
     /// When the latest session started.
     pub started_at: Option<String>,
@@ -106,9 +107,12 @@ pub struct Agent {
 
 const SELECT: &str = "SELECT a.id, a.name, a.project_id, p.name, p.path, a.account_id, c.name, c.config_dir,
            a.execution_mode, a.worktree_path, a.branch, a.status, a.activity,
-           (SELECT title FROM tasks WHERE agent_id = a.id ORDER BY created_at DESC, rowid DESC LIMIT 1),
+           (SELECT title FROM tasks t
+            WHERE agent_id = a.id AND NOT EXISTS (
+                SELECT 1 FROM agent_sessions WHERE agent_id = a.id AND conversation_id = '' AND started_at > t.created_at)
+            ORDER BY created_at DESC, rowid DESC LIMIT 1),
            (SELECT started_at FROM agent_sessions WHERE agent_id = a.id ORDER BY started_at DESC LIMIT 1),
-           (SELECT conversation_id FROM agent_sessions
+           (SELECT nullif(conversation_id, '') FROM agent_sessions
             WHERE agent_id = a.id AND conversation_id IS NOT NULL ORDER BY started_at DESC LIMIT 1),
            a.model, a.model_in_use, a.effort, a.effort_in_use,
            (SELECT model FROM agent_sessions
@@ -290,20 +294,29 @@ pub fn finish_task(db: &Database, agent_id: &str, succeeded: bool, result: &str)
     Ok(())
 }
 
-pub fn start_session(db: &Database, id: &str, agent: &Agent, pid: u32, pid_started_at: Option<&str>) -> AppResult<()> {
+/// Records a session. Its conversation is not known before the tool names it, and empty if it `is_new`.
+pub fn start_session(
+    db: &Database,
+    id: &str,
+    agent: &Agent,
+    is_new: bool,
+    pid: u32,
+    pid_started_at: Option<&str>,
+) -> AppResult<()> {
     db.lock()?.execute(
-        "INSERT INTO agent_sessions (id, agent_id, account_id, pid, pid_started_at, model, started_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![id, agent.id, agent.account_id, pid, pid_started_at, agent.model, now()],
+        "INSERT INTO agent_sessions (id, agent_id, account_id, conversation_id, pid, pid_started_at, model, started_at)
+         VALUES (?1, ?2, ?3, iif(?4, '', NULL), ?5, ?6, ?7, ?8)",
+        params![id, agent.id, agent.account_id, is_new, pid, pid_started_at, agent.model, now()],
     )?;
     Ok(())
 }
 
-/// Every report names the conversation. It changes when the person clears it.
-pub fn set_conversation(db: &Database, session_id: &str, conversation: &str) -> AppResult<()> {
+/// Every report names the conversation. It changes when the person clears it or goes back to another.
+/// The tool keeps none that `is_empty`, so there is nothing to go on with before something is said.
+pub fn set_conversation(db: &Database, session_id: &str, conversation: &str, is_empty: bool) -> AppResult<()> {
     db.lock()?.execute(
-        "UPDATE agent_sessions SET conversation_id = ?2 WHERE id = ?1 AND conversation_id IS NOT ?2",
-        [session_id, conversation],
+        "UPDATE agent_sessions SET conversation_id = iif(?3, '', ?2) WHERE id = ?1 AND conversation_id IS NOT ?2",
+        params![session_id, conversation, is_empty],
     )?;
     Ok(())
 }

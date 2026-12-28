@@ -28,6 +28,17 @@ test("an answer stands below its question, and new work begins something new", (
   ]);
 });
 
+test("a new conversation of the lead stands between what was written before and after it", () => {
+  const talk = [
+    message(1, "Lead", "Tester", "Test it", { kind: "task" }),
+    message(2, "Tester", "Lead", "All pass", { kind: "report", replyTo: 1 }),
+    message(3, "Crewisle", "", "New conversation", { sender: "crewisle", senderId: null, recipient: "team", recipientId: null }),
+    message(4, "Lead", "Tester", "The other one too"),
+  ];
+  expect(threadsOf(talk).map(({ first }) => first.id)).toEqual([1, 2, 3, 4]);
+  expect(ids(shown(talk, "decisions"))).toEqual([3]);
+});
+
 test("the talk can be cut down to what is for the person, or to what was decided", () => {
   const talk = [
     message(1, "Lead", "Tester", "Needed for the tests", { kind: "created" }),

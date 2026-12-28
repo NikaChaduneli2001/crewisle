@@ -180,6 +180,8 @@ To give an agent its next task, open it and write in the island below its termin
 
 **Changes** and **Code**, above the terminal, show what the agent did. You can change the code there too, and Cmd+S saves it. **Terminal** beside them opens your own shell in the agent's folder, for example for `git push`. The plus sign adds another one, and the button with two columns splits the one you are in, up to four side by side. Drag the line between them to share the space. In a window of at least 1400 points the changes stay beside the conversation, until you hide them there, and on a large screen everything is drawn a little larger.
 
+**New conversation**, above the terminal, lets the same agent begin again with nothing said yet, for example when the next task has nothing to do with the last one. A long conversation also uses more of your limits with every message. The agent keeps its folder, account, model and notes, and what it changed stays. If it is still at work, you are asked first. To go back to an earlier conversation, type `/resume` in the terminal.
+
 Closing the window leaves Crewisle and its agents running. Cmd+Q quits and stops them, and **Resume** continues an agent later.
 
 | Shortcut | What it does |
@@ -341,7 +343,7 @@ Photos and files go along with a task: choose them with the paper clip, drop the
 - It may read these copies without asking, through a rule passed with `--settings`. Nothing else is allowed by that.
 - Claude reads neither HEIC nor some other formats, and does not know that a photo is turned. Such pictures become JPEG, at most 2576 pixels wide or high. Others stay as they are.
 - A file can have 200 MB, and a task 20 files. Folders are refused.
-- What an agent has seen stays in its tool's own record of the conversation, in the account's folder. Without it Resume would not work. Claude Code deletes these records by itself, after 30 days unless its settings say otherwise.
+- What an agent has seen stays in its tool's own record of the conversation, in the account's folder. Without it Resume would not work, and neither would `/resume`. Claude Code deletes these records by itself, after 30 days unless its settings say otherwise.
 
 ### Models and limits
 
@@ -386,6 +388,7 @@ It has four layers: you, a project, an agent, and the record of each session. Ag
 - **How it is learned.** `hooks/` also serves a small MCP server (`memory/tools.rs`) with three tools: `remember`, `search_memory` and `retire_memory`. The agent decides what is worth a note while it works. Crewisle never runs a model just for the memory, but reading and saving notes counts toward the agent's usage like the rest of its work. Session records are built from the reported events, without a model.
 - **What is known about you.** A note is kept at once only if the agent quotes you and the quote is found in what you wrote to it. Everything else is a guess: it waits under Memory, no agent acts on it, and it is used only after you confirm it. A guess you turn down is kept, so that it is not suggested again.
 - **What agents may change.** They can correct or retire what agents noted about the project and their own work. A note you wrote stays as it is, and one about you changes only when you say something new.
+- **A new conversation** gets the whole memory again, along with what the agent was asked for and did not finish. It goes on with that only if you ask for it.
 - **How agents are told.** The `SessionStart` hook adds the memory to a new conversation (`memory/context.rs`). A running or resumed one is told only what has changed since. Under an agent, Memory shows the exact text.
 - **Where it is.** The database is what counts. The files in `~/.crewisle/memory/` are written from it, so change notes in the app and not in the files.
 - The own memory of Claude Code and Codex is turned off for these agents. It belongs to one account, and would drift apart from this one.

@@ -131,9 +131,7 @@ export function AgentHeader({ agent, helpers, limits, run, busy, onClose }: Prop
           label={`Actions for ${agent.name}`}
           items={[
             { label: "Rename", onSelect: () => setRenaming(true) },
-            ...(agent.connected
-              ? [{ label: "Restart", onSelect: () => void run(() => restartAgent(agent.id)) }]
-              : [{ label: "Start a new conversation", onSelect: () => void run(() => startAgent(agent.id, true)) }]),
+            ...(agent.connected ? [{ label: "Restart", onSelect: () => void run(() => restartAgent(agent.id)) }] : []),
             { label: "Remove…", destructive: true, onSelect: () => void remove() },
           ]}
         />

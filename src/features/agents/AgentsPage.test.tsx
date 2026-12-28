@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
 import { startOn, account, agent, backend, limit, project, useBackend } from "../../test/backend";
-import type { Approval } from "../../types";
+import type { Agent, Approval } from "../../types";
 import { useNavigation } from "../../store/navigation";
 import { AgentsPage } from "./AgentsPage";
 import { waited } from "./AgentStatus";
@@ -223,11 +223,45 @@ test("an ended agent keeps its output and offers to resume", async () => {
   render(<AgentsPage />);
   await screen.findByText("ended terminal");
   await userEvent.click(screen.getByRole("button", { name: "Resume" }));
-  await choose("One", "Start a new conversation");
+  await userEvent.click(screen.getByRole("button", { name: "New conversation" }));
   expect(backend.calls).toEqual([
     ["start_agent", { id: "One", fresh: false }],
     ["start_agent", { id: "One", fresh: true }],
   ]);
+});
+
+test("a new conversation begins on the agent's page, and only work that it would cut off is asked about", async () => {
+  const one = (extra: Partial<Agent>) => {
+    backend.agents = [agent("One", { connected: true, startedAt: "1", canResume: true, status: "completed", ...extra })];
+    return act(() => emit("agents:changed"));
+  };
+  const asked: string[] = [];
+  backend.overrides["plugin:dialog|message"] = ({ message, buttons }) => {
+    asked.push(message);
+    return backend.confirmed ? buttons.OkCancelCustom[0] : "Cancel";
+  };
+  await one({});
+  openAgent("One");
+  render(<AgentsPage />);
+  const button = () => screen.getByRole<HTMLButtonElement>("button", { name: "New conversation" });
+  await screen.findByText("live terminal");
+  await userEvent.type(screen.getByLabelText("Task"), "Next");
+  await userEvent.click(button());
+  expect([asked, backend.calls]).toEqual([[], [["start_agent", { id: "One", fresh: true }]]]);
+  expect(screen.getByLabelText<HTMLTextAreaElement>("Task").value).toBe("Next");
+
+  await one({ canResume: false, status: "waiting_input" });
+  expect(button().disabled, "there is nothing in it to leave").toBe(true);
+
+  await one({ status: "running" });
+  backend.confirmed = false;
+  await userEvent.click(button());
+  expect(asked).toEqual([expect.stringContaining("One is not done yet")]);
+  expect(backend.calls).toHaveLength(1);
+  await one({ status: "waiting_input", question: "Question: Which color?" });
+  backend.confirmed = true;
+  await userEvent.click(button());
+  expect([asked.length, backend.calls.length]).toEqual([2, 2]);
 });
 
 test("a worktree with unsaved work is kept unless the person agrees", async () => {

@@ -29,6 +29,7 @@ import { Waiting } from "../team/Waiting";
 import { AgentHeader } from "./AgentHeader";
 import { Conversation, focusTerminal } from "./Conversation";
 import { runsOn } from "./models";
+import { NewConversation } from "./NewConversation";
 import { TaskComposer } from "./TaskComposer";
 
 interface Props {
@@ -268,20 +269,21 @@ export function AgentView({ agent, helpers, openedId, onOpen, onClose }: Props) 
             )
           }
           extras={
-            isTeam ? (
-              <p
-                title={`${team.filter((it) => it.connected).length} of them are running`}
-                className="flex h-8 items-center gap-2 rounded-full bg-white/6 px-3.5 font-medium text-muted"
-              >
-                <Gauge size={14} aria-hidden />
-                <span>
-                  {team.length} agents
-                  <NextLimit accounts={[...new Set(team.map((it) => it.accountId))].map(limitsOf)} />
-                </span>
-              </p>
-            ) : (
-              isWide &&
-              changes.isRepository && (
+            <>
+              {isTeam && (
+                <p
+                  title={`${team.filter((it) => it.connected).length} of them are running`}
+                  className="flex h-8 items-center gap-2 rounded-full bg-white/6 px-3.5 font-medium text-muted"
+                >
+                  <Gauge size={14} aria-hidden />
+                  <span>
+                    {team.length} agents
+                    <NextLimit accounts={[...new Set(team.map((it) => it.accountId))].map(limitsOf)} />
+                  </span>
+                </p>
+              )}
+              <NewConversation agent={agent} helpers={helpers} run={run} busy={busy} />
+              {!isTeam && isWide && changes.isRepository && (
                 <button
                   type="button"
                   aria-pressed={beside === "shown"}
@@ -290,8 +292,8 @@ export function AgentView({ agent, helpers, openedId, onOpen, onClose }: Props) 
                 >
                   <PanelRight size={14} aria-hidden /> Changes beside
                 </button>
-              )
-            )
+              )}
+            </>
           }
           rail={
             isTeam && view === "chat" ? (

@@ -727,6 +727,29 @@ impl Runtime {
         }
     }
 
+    /// Ends what a team is at, and waits for that. Returns whether there is one.
+    pub fn stop_helpers(&self, team: &str) -> AppResult<bool> {
+        let helpers: Vec<_> = members(self.db(), team)?.into_iter().skip(1).collect();
+        if helpers.is_empty() {
+            return Ok(false);
+        }
+        store::disband(self.db(), Some(team))?;
+        thread::scope(|scope| {
+            let stops: Vec<_> = helpers.iter().map(|helper| scope.spawn(|| self.stop(&helper.id))).collect();
+            stops.into_iter().try_for_each(|stop| stop.join().unwrap_or(Ok(())))
+        })?;
+        // What one of them has said meanwhile is for nobody any more.
+        store::disband(self.db(), Some(team))?;
+        Ok(true)
+    }
+
+    /// Says in the talk of a team that its lead knows nothing of what is above.
+    pub fn note_new_conversation(&self, team: &str) -> AppResult<()> {
+        store::add(self.db(), team, &New::new(Kind::Note, Party::Crewisle, Party::Team, "New conversation"))?;
+        self.changed(TEAM_CHANGED);
+        Ok(())
+    }
+
     pub(super) fn disband_all(&self) -> AppResult<()> {
         store::disband(self.db(), None)
     }

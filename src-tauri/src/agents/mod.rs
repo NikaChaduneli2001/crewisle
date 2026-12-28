@@ -116,6 +116,18 @@ fn start(db: &Database, runtime: &Runtime, id: &str, fresh: bool, task: Option<T
     runtime.start(&cli, &agent, Start { fresh, permissions, task })
 }
 
+/// Starts an agent with a conversation that has nothing in it yet. What goes on in the present one
+/// ends first, also for those that it brought in. The tool still has that one, for `/resume`.
+fn start_anew(db: &Database, runtime: &Runtime, id: &str) -> AppResult<()> {
+    runtime.stop(id)?;
+    let has_team = runtime.stop_helpers(id)?;
+    start(db, runtime, id, true, None)?;
+    if has_team {
+        runtime.note_new_conversation(id)?;
+    }
+    Ok(())
+}
+
 /// Gives an agent a new task, along with `files` that were attached, starting it if it is not
 /// running. If that fails the files wait on, to be sent again.
 fn assign(db: &Database, runtime: &Runtime, id: &str, task: &str, files: &[String]) -> AppResult<()> {
@@ -202,7 +214,11 @@ pub fn create_agent(app: AppHandle, db: State<'_, Db>, data_dir: State<'_, DataD
 
 #[tauri::command(async)]
 pub fn start_agent(db: State<'_, Db>, runtime: State<'_, Runtime>, id: String, fresh: bool) -> AppResult<()> {
-    start(&db, &runtime, &id, fresh, None)
+    if fresh {
+        start_anew(&db, &runtime, &id)
+    } else {
+        start(&db, &runtime, &id, false, None)
+    }
 }
 
 #[tauri::command(async)]
@@ -359,7 +375,7 @@ pub fn resize_terminal(runtime: State<'_, Runtime>, id: String, cols: u16, rows:
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::{fs, os::unix::fs::PermissionsExt, thread, time::Duration};
 
     use serde_json::json;
 
@@ -437,15 +453,73 @@ mod tests {
         assert!(!w.data_dir.worktrees().exists());
     }
 
-    #[test]
-    fn a_task_is_compared_with_how_its_folder_was() {
-        let w = world();
-        let agent = create(&w.db, &w.data_dir, &draft("a1", ExecutionMode::Shared)).unwrap();
+    /// Puts something in the place of Claude Code that does nothing by itself.
+    fn has_tool(w: &World) {
         let tool = w.project.with_file_name("claude");
         fs::write(&tool, "#!/bin/sh\nexec sleep 30\n").unwrap();
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
         settings::update(&w.db, json!({ "claudePath": tool }).as_object().unwrap().clone()).unwrap();
+        w.db.lock().unwrap().execute("UPDATE accounts SET auth_status = 'signed_in'", []).unwrap();
         w.runtime.listen().unwrap();
+    }
+
+    #[test]
+    fn a_new_conversation_is_gone_on_with_only_once_something_is_in_it() {
+        let w = world();
+        let id = create(&w.db, &w.data_dir, &draft("a1", ExecutionMode::Shared)).unwrap().id;
+        has_tool(&w);
+        let report = |event: &str, conversation: &str, source: &str| {
+            let payload = json!({ "hook_event_name": event, "prompt": "Fix it", "session_id": conversation, "source": source });
+            w.runtime.report(&w.runtime.session(&id).unwrap(), &payload);
+        };
+        let now = || {
+            let agent = store::get(&w.db, &id).unwrap();
+            assert_eq!(agent.can_resume, agent.conversation.is_some());
+            (agent.conversation, agent.task)
+        };
+        let said = |conversation: &str| (Some(conversation.to_owned()), Some("Fix it".to_owned()));
+        let resume = || {
+            w.runtime.stop(&id).unwrap();
+            start(&w.db, &w.runtime, &id, false, None).unwrap();
+        };
+        // What came later is told by the millisecond, and nothing here takes as long as that.
+        let anew = || {
+            thread::sleep(Duration::from_millis(3));
+            start_anew(&w.db, &w.runtime, &id).unwrap();
+        };
+
+        start_anew(&w.db, &w.runtime, &id).unwrap();
+        report("SessionStart", "one", "startup");
+        assert_eq!(now(), (None, None), "the tool keeps no empty one");
+        report("UserPromptSubmit", "one", "");
+        assert_eq!(now(), said("one"));
+        resume();
+        assert_eq!(now(), said("one"), "nothing has to be reported for that");
+        report("SessionStart", "one", "resume");
+        assert_eq!(now(), said("one"));
+
+        anew();
+        assert!(w.runtime.is_connected(&id), "it runs already, which is no reason not to");
+        assert_eq!(now(), (None, None), "the last task was another conversation's");
+        report("SessionStart", "two", "startup");
+        resume();
+        assert_eq!(now(), (None, None), "it is still a new one that was wanted");
+        report("SessionStart", "one", "resume");
+        assert_eq!(now().0.as_deref(), Some("one"), "the person went back to it in the terminal");
+
+        anew();
+        report("UserPromptSubmit", "three", "");
+        report("SessionStart", "three", "startup");
+        assert_eq!(now(), said("three"), "that it began can be told late");
+        report("SessionStart", "four", "clear");
+        assert_eq!(now().0, None);
+    }
+
+    #[test]
+    fn a_task_is_compared_with_how_its_folder_was() {
+        let w = world();
+        let agent = create(&w.db, &w.data_dir, &draft("a1", ExecutionMode::Shared)).unwrap();
+        has_tool(&w);
         let cli = Cli::locate(&w.db, Provider::Claude).unwrap();
         w.runtime.start(&cli, &agent, Start { fresh: true, permissions: Permissions::Ask, task: None }).unwrap();
 
@@ -475,7 +549,7 @@ mod tests {
         let agent = create(&w.db, &w.data_dir, &draft("a1", ExecutionMode::Shared)).unwrap();
         let mut leftover = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
         let start = process_info::started_at(leftover.id());
-        store::start_session(&w.db, "s1", &agent, leftover.id(), start.as_deref()).unwrap();
+        store::start_session(&w.db, "s1", &agent, true, leftover.id(), start.as_deref()).unwrap();
         store::set_status(&w.db, &agent.id, store::Status::WaitingApproval, None).unwrap();
         store::insert_approval(&w.db, "r1", &agent.id, "s1", "Bash", &serde_json::json!({})).unwrap();
 

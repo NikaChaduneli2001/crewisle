@@ -61,6 +61,19 @@ test("a team is one entry in the list, which opens on what they write each other
   chat.getByText("8080");
 });
 
+test("a new conversation ends what the team is at, which is asked about first", async () => {
+  backend.agents = backend.agents.map((it) => ({ ...it, canResume: true }));
+  const line = message(6, "Crewisle", "", "New conversation", { sender: "crewisle", senderId: null, recipient: "team", recipientId: null });
+  backend.team = { ...backend.team, messages: [...backend.team.messages, line] };
+  const chat = await openTeam();
+  await chat.findByText("New conversation");
+  let asked = "";
+  backend.overrides["plugin:dialog|message"] = ({ message }) => void (asked = message);
+  await userEvent.click(screen.getByRole("button", { name: "New conversation" }));
+  expect(asked).toContain("Login limits and Tester are not done yet");
+  expect(backend.calls).toEqual([]);
+});
+
 test("what an agent writes is shown without the signs of Markdown", async () => {
   const text = "## What `lock` does\n**Five** wrong ones\n```sh\n# all tests\nnpm test\n```\n#12 is fixed";
   backend.team = { ...backend.team, messages: [...backend.team.messages, message(6, "tester", "lead", text, { kind: "report" })] };

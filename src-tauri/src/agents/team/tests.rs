@@ -646,6 +646,25 @@ fn a_team_is_stopped_with_its_lead() {
 }
 
 #[test]
+fn a_new_conversation_of_the_lead_is_the_end_of_what_its_team_was_at() {
+    let w = world();
+    let tester = w.helper("Tester");
+    w.writes(&tester, "Lead", "Which one?", true);
+    super::super::start_anew(&w.db, &w.runtime, LEAD).unwrap();
+    assert!(w.runtime.is_connected(LEAD) && !w.runtime.is_connected(&tester));
+    assert_eq!(w.talk().last().unwrap(), "crewisle > team note New conversation");
+    assert!(w.messages().iter().all(|it| !it.is_open && it.is_delivered), "nobody waits for anything from before");
+    w.report(LEAD, "SessionStart", json!({ "source": "startup" }));
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(lock(&w.runtime.session(LEAD).unwrap().live).unread, None, "and nothing of it is typed for the lead");
+
+    let Reply::Context(told) = w.report(LEAD, "UserPromptSubmit", json!({ "prompt": "Now the sign-up" })) else { panic!() };
+    assert!(told.contains("Your team from before") && told.contains("Tester"), "{told}");
+    assert!(w.writes(LEAD, "Tester", "Test that too", true).0.starts_with("Sent"));
+    w.until("it goes on when it is needed", || w.runtime.is_connected(&tester));
+}
+
+#[test]
 fn a_helper_that_fails_or_is_stopped_leaves_nobody_waiting() {
     let w = world();
     let (tester, devops) = (w.helper("Tester"), w.helper("DevOps"));
