@@ -218,3 +218,44 @@ fn accounts_from_before_codex_keep_everything() {
     assert!(connection.execute("UPDATE agents SET effort = 'huge'", []).is_err());
     assert!(connection.execute("UPDATE accounts SET provider = 'other'", []).is_err());
 }
+
+#[test]
+fn a_team_from_before_a_new_conversation_goes_with_the_one_it_was_made_in() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    MIGRATIONS.to_version(&mut connection, 8).unwrap();
+    let at = |minute: u32| format!("2026-01-01T00:{minute:02}:00.000Z");
+    connection
+        .execute_batch(&format!(
+            "INSERT INTO accounts (id, name, config_dir, created_at, updated_at) VALUES ('a', 'Work', '/c', '', '');
+             INSERT INTO projects (id, name, path, created_at, updated_at) VALUES ('p', 'One', '/p', '', '');
+             INSERT INTO agents (id, name, project_id, account_id, execution_mode, lead_id, created_at, updated_at) VALUES
+                 ('left', 'Left', 'p', 'a', 'shared', NULL, '', ''), ('one', 'One', 'p', 'a', 'shared', 'left', '', ''),
+                 ('used', 'Used', 'p', 'a', 'shared', 'left', '', ''),
+                 ('same', 'Same', 'p', 'a', 'shared', NULL, '', ''), ('two', 'Two', 'p', 'a', 'shared', 'same', '', '');
+             INSERT INTO agent_sessions (id, agent_id, account_id, conversation_id, started_at) VALUES
+                 ('s1', 'left', 'a', 'first', '{}'), ('s2', 'left', 'a', 'first', '{}'), ('s3', 'left', 'a', 'second', '{}'),
+                 ('s4', 'same', 'a', 'first', '{}');
+             INSERT INTO team_messages (id, lead_id, kind, sender, sender_id, recipient, recipient_id, text, created_at) VALUES
+                 (1, 'left', 'created', 'agent', 'left', 'agent', 'one', '', '{}'),
+                 (2, 'same', 'created', 'agent', 'same', 'agent', 'two', '', '{}'),
+                 (3, 'left', 'note', 'crewisle', NULL, 'team', NULL, 'New conversation', '{}'),
+                 (4, 'left', 'task', 'agent', 'left', 'agent', 'used', '', '{}');",
+            at(1), at(2), at(5), at(1), at(3), at(3), at(6), at(7)
+        ))
+        .unwrap();
+    MIGRATIONS.to_latest(&mut connection).unwrap();
+    let read = |sql: &str| -> Vec<(String, Option<String>)> {
+        let mut statement = connection.prepare(sql).unwrap();
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    let expected = |rows: &[(&str, Option<&str>)]| rows.iter().map(|(id, of)| (id.to_string(), of.map(String::from))).collect::<Vec<_>>();
+    assert_eq!(
+        read("SELECT id, aside FROM agents ORDER BY id"),
+        expected(&[("left", None), ("one", Some("first")), ("same", None), ("two", None), ("used", None)])
+    );
+    assert_eq!(
+        read("SELECT CAST(id AS TEXT), aside FROM team_messages ORDER BY id"),
+        expected(&[("1", Some("first")), ("2", None), ("4", None)])
+    );
+}

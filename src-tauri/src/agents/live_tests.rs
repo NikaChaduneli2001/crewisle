@@ -498,6 +498,11 @@ pub(super) fn begins_anew_and_goes_back(w: &World, id: &str) {
     let has_said = |sent: &str| sent.contains("All done.");
     w.sent_for(id, "The first SAY<>");
     let first = w.get(id).conversation.unwrap();
+    // It has brought someone in, who belongs to this conversation.
+    let helper = "INSERT INTO agents (id, name, project_id, account_id, execution_mode, status, lead_id, created_at, updated_at)
+                  SELECT 'helper', 'Helper', project_id, account_id, execution_mode, 'completed', id, '', '' FROM agents WHERE id = ?1";
+    w.db.lock().unwrap().execute(helper, [id]).unwrap();
+    let has_team = || store::list(&w.db).unwrap().iter().any(|agent| agent.id == "helper");
 
     start_anew(&w.db, &w.runtime, id).unwrap();
     ready();
@@ -510,6 +515,7 @@ pub(super) fn begins_anew_and_goes_back(w: &World, id: &str) {
     assert!(!has_said(&last_words(&sent)), "it does not know what was said before: {sent}");
     let second = w.get(id).conversation.unwrap();
     assert_ne!(first, second);
+    assert!(!has_team(), "it begins alone");
 
     w.press(id, &format!("/resume {first}"));
     w.press(id, "\r");
@@ -517,6 +523,7 @@ pub(super) fn begins_anew_and_goes_back(w: &World, id: &str) {
     let sent = w.sent_for(id, "The third SAY<>");
     assert!(has_said(&last_words(&sent)) && sent.contains("The first SAY<>"), "{sent}");
     assert_eq!(w.get(id).conversation.unwrap(), first);
+    assert!(has_team(), "its team is there again");
 }
 
 /// What was said by the model in what it is asked with, and nothing that it is told of the memory.

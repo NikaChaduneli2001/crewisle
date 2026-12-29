@@ -113,6 +113,9 @@ pub(super) struct Teams {
     /// How much of an account's limit was used when a team began with what the person last said,
     /// by the team and the account.
     pub(super) used_before: Mutex<HashMap<(String, String), Limit>>,
+    /// The conversation that a team is from, if its lead is in another one already. It goes there as
+    /// soon as nobody of it is at work.
+    pub(super) stayed: Mutex<HashMap<String, String>>,
 }
 
 pub struct Session {
@@ -908,7 +911,12 @@ impl Runtime {
             });
         if first || matches!(hook, "SessionStart" | "UserPromptSubmit") {
             let is_empty = hook == "SessionStart" && matches!(text("source"), "startup" | "clear");
+            let is_other = hook == "UserPromptSubmit" || matches!(text("source"), "clear" | "resume");
+            let left = (is_other && session.lead_id.is_none() && !of_helper).then(|| store::get(&self.0.db, &session.agent_id));
             keep(store::set_conversation(&self.0.db, &session.id, text("session_id"), is_empty));
+            if let Some(left) = left {
+                keep(left.and_then(|agent| self.take_along(&session.agent_id, agent.conversation.as_deref())));
+            }
         }
 
         match hook {

@@ -122,7 +122,7 @@ const SELECT: &str = "SELECT m.id, m.kind, m.sender, m.sender_id,
            iif(m.sender_id = m.lead_id, 'Lead', ifnull(s.name, m.sender_name)), m.recipient, m.recipient_id,
            iif(m.recipient_id = m.lead_id, 'Lead', ifnull(r.name, m.recipient_name)), m.reply_to, m.text, m.options,
            m.settled_at IS NULL AND m.kind IN ('task', 'question'), m.delivered_at IS NOT NULL, m.created_at
-    FROM team_messages m LEFT JOIN agents s ON s.id = m.sender_id LEFT JOIN agents r ON r.id = m.recipient_id";
+    FROM team_talk m LEFT JOIN agents s ON s.id = m.sender_id LEFT JOIN agents r ON r.id = m.recipient_id";
 
 fn from_row(row: &Row) -> rusqlite::Result<Message> {
     Ok(Message {
@@ -190,7 +190,7 @@ pub fn add(db: &Database, lead_id: &str, new: &New) -> AppResult<i64> {
 pub fn list(db: &Database, lead_id: &str) -> AppResult<Vec<Message>> {
     let connection = db.lock()?;
     let latest = "WHERE m.lead_id = ?1 AND m.id > ifnull(
-                      (SELECT id FROM team_messages WHERE lead_id = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2), 0)
+                      (SELECT id FROM team_talk WHERE lead_id = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2), 0)
                   ORDER BY m.created_at, m.id";
     query(&connection, latest, params![lead_id, SHOWN])
 }
@@ -213,7 +213,7 @@ pub fn remove(db: &Database, id: i64) -> AppResult<()> {
 
 /// Whether the agent leads others. One that was brought in has a lead instead.
 pub fn has_helpers(db: &Database, agent_id: &str) -> AppResult<bool> {
-    let sql = "SELECT EXISTS (SELECT 1 FROM agents WHERE lead_id = ?1)";
+    let sql = "SELECT EXISTS (SELECT 1 FROM agents WHERE lead_id = ?1 AND aside IS NULL)";
     Ok(db.lock()?.query_row(sql, [agent_id], |row| row.get(0))?)
 }
 
@@ -224,7 +224,7 @@ pub fn begin(db: &Database, lead_id: &str) -> AppResult<()> {
          SELECT a.id, 'note', 'person', 'agent', a.id, a.name, t.title, t.created_at, t.created_at
          FROM agents a JOIN tasks t ON t.agent_id = a.id
          WHERE a.id = ?1 AND NOT EXISTS (
-             SELECT 1 FROM team_messages m WHERE m.lead_id = ?1 AND m.sender = 'person' AND m.created_at >= t.created_at
+             SELECT 1 FROM team_talk m WHERE m.lead_id = ?1 AND m.sender = 'person' AND m.created_at >= t.created_at
                                                  AND (m.kind = 'note' OR m.text = t.title))
          ORDER BY t.created_at DESC, t.rowid DESC LIMIT 1",
         [lead_id],
@@ -234,13 +234,13 @@ pub fn begin(db: &Database, lead_id: &str) -> AppResult<()> {
 
 /// What came last from the person. Everything that is counted here starts again after it.
 fn last_word(connection: &Connection, lead_id: &str) -> AppResult<i64> {
-    let sql = "SELECT ifnull(max(id), 0) FROM team_messages WHERE lead_id = ?1 AND sender = 'person'";
+    let sql = "SELECT ifnull(max(id), 0) FROM team_talk WHERE lead_id = ?1 AND sender = 'person'";
     Ok(connection.query_row(sql, [lead_id], |row| row.get(0))?)
 }
 
 /// Whether these are the words that the person has just told the whole team.
 pub fn was_told(db: &Database, lead_id: &str, words: &str) -> AppResult<bool> {
-    let sql = "SELECT recipient = 'team' AND text = ?2 FROM team_messages WHERE lead_id = ?1 AND sender = 'person'
+    let sql = "SELECT recipient = 'team' AND text = ?2 FROM team_talk WHERE lead_id = ?1 AND sender = 'person'
                ORDER BY id DESC LIMIT 1";
     let text = redact(&clip(words.trim(), MAX_TEXT));
     Ok(db.lock()?.query_row(sql, [lead_id, &text], |row| row.get(0)).optional()?.unwrap_or(false))
@@ -249,7 +249,7 @@ pub fn was_told(db: &Database, lead_id: &str, words: &str) -> AppResult<bool> {
 /// How many agents were brought in since then.
 pub fn brought_in(db: &Database, lead_id: &str) -> AppResult<u32> {
     let connection = db.lock()?;
-    let sql = "SELECT count(*) FROM team_messages WHERE lead_id = ?1 AND kind = 'created' AND id > ?2";
+    let sql = "SELECT count(*) FROM team_talk WHERE lead_id = ?1 AND kind = 'created' AND id > ?2";
     Ok(connection.query_row(sql, params![lead_id, last_word(&connection, lead_id)?], |row| row.get(0))?)
 }
 
@@ -258,7 +258,7 @@ pub fn was_stopped(db: &Database, lead_id: &str, agent_id: &str) -> AppResult<bo
     let sql = "SELECT EXISTS (
                    SELECT 1 FROM agents a JOIN agent_sessions s ON s.agent_id = a.id
                    WHERE a.id = ?2 AND a.status = 'stopped' AND s.end_reason = 'stopped'
-                         AND s.ended_at >= ifnull((SELECT max(created_at) FROM team_messages
+                         AND s.ended_at >= ifnull((SELECT max(created_at) FROM team_talk
                                                   WHERE lead_id = ?1 AND sender = 'person'), ''))";
     Ok(db.lock()?.query_row(sql, [lead_id, agent_id], |row| row.get(0))?)
 }
@@ -276,7 +276,7 @@ pub enum Talk {
 pub fn talk(db: &Database, lead_id: &str, one: &str, two: &str) -> AppResult<Talk> {
     let connection = db.lock()?;
     let start = last_word(&connection, lead_id)?;
-    let between = "FROM team_messages
+    let between = "FROM team_talk
                    WHERE lead_id = ?1 AND id > ?2 AND sender = 'agent' AND recipient = 'agent' AND kind != 'created'";
     let written = format!("SELECT count(*) {between}");
     let in_team = format!("SELECT count(*), count(DISTINCT iif(sender_id = ?1, recipient_id, sender_id)) {between}");
@@ -287,7 +287,7 @@ pub fn talk(db: &Database, lead_id: &str, one: &str, two: &str) -> AppResult<Tal
     }
     let with_lead = [one, two].contains(&lead_id);
     // Two helpers go on with what the lead has decided for them.
-    let decided = "SELECT ifnull(max(id), 0) FROM team_messages WHERE lead_id = ?1 AND sender_id = ?1 AND recipient_id IN (?2, ?3)";
+    let decided = "SELECT ifnull(max(id), 0) FROM team_talk WHERE lead_id = ?1 AND sender_id = ?1 AND recipient_id IN (?2, ?3)";
     let start = if with_lead { start } else { start.max(connection.query_row(decided, [lead_id, one, two], |row| row.get(0))?) };
     let pair = format!("{written} AND ((sender_id = ?3 AND recipient_id = ?4) OR (sender_id = ?4 AND recipient_id = ?3))");
     let both: i64 = connection.query_row(&pair, params![lead_id, start, one, two], |row| row.get(0))?;
@@ -297,7 +297,7 @@ pub fn talk(db: &Database, lead_id: &str, one: &str, two: &str) -> AppResult<Tal
 /// Whether one has written the other exactly this since the person's last word.
 pub fn repeats(db: &Database, lead_id: &str, from: &str, to: &str, text: &str) -> AppResult<bool> {
     let connection = db.lock()?;
-    let sql = "SELECT EXISTS (SELECT 1 FROM team_messages
+    let sql = "SELECT EXISTS (SELECT 1 FROM team_talk
                               WHERE lead_id = ?1 AND id > ?2 AND sender_id = ?3 AND recipient_id = ?4 AND text = ?5)";
     let text = redact(&clip(text.trim(), MAX_TEXT));
     let values = params![lead_id, last_word(&connection, lead_id)?, from, to, text];
@@ -328,7 +328,7 @@ pub fn asks_person(db: &Database, lead_id: &str, agent_id: &str) -> AppResult<Ve
 /// Whether the team waits for the person to say if it should go on. Until then nobody gets what
 /// another agent wrote.
 pub fn is_held(db: &Database, lead_id: &str) -> AppResult<bool> {
-    let sql = "SELECT EXISTS (SELECT 1 FROM team_messages WHERE lead_id = ?1 AND sender = 'crewisle'
+    let sql = "SELECT EXISTS (SELECT 1 FROM team_talk WHERE lead_id = ?1 AND sender = 'crewisle'
                                     AND recipient = 'person' AND kind = 'question' AND settled_at IS NULL)";
     Ok(db.lock()?.query_row(sql, [lead_id], |row| row.get(0))?)
 }
@@ -381,7 +381,7 @@ pub fn end_turn(
         query(&connection, &rest, [lead_id, agent_id])
     };
     let asked = open("m.sender_id")?;
-    let unheard = "WHERE m.lead_id = ?1 AND m.sender_id = ?2 AND EXISTS (SELECT 1 FROM team_messages reply
+    let unheard = "WHERE m.lead_id = ?1 AND m.sender_id = ?2 AND EXISTS (SELECT 1 FROM team_talk reply
                          WHERE reply.reply_to = m.id AND reply.recipient_id = ?2
                                AND (reply.delivered_at IS NULL OR reply.id >= ?3)) ORDER BY m.id";
     let unheard = query(&connection, unheard, params![lead_id, agent_id, unread.unwrap_or(i64::MAX)])?;
@@ -422,9 +422,9 @@ pub fn end_turn(
 /// that they see anyway, it is not for them.
 pub fn tell_person(db: &Database, lead_id: &str, agent_id: &str, said: &str, is_done: bool, report: bool) -> AppResult<bool> {
     let connection = db.lock()?;
-    let is_news = "SELECT ifnull((SELECT max(id) FROM team_messages WHERE lead_id = ?1 AND sender = 'person'
+    let is_news = "SELECT ifnull((SELECT max(id) FROM team_talk WHERE lead_id = ?1 AND sender = 'person'
                                          AND (recipient_id = ?2 OR recipient = 'team') AND NOT (?3 AND kind = 'answer')), 0)
-                        > ifnull((SELECT max(id) FROM team_messages WHERE lead_id = ?1 AND sender_id = ?2
+                        > ifnull((SELECT max(id) FROM team_talk WHERE lead_id = ?1 AND sender_id = ?2
                                          AND recipient = 'person' AND kind != 'question'), 0)";
     let is_news: bool = connection.query_row(is_news, params![lead_id, agent_id, report], |row| row.get(0))?;
     if said.trim().is_empty() || !(is_news || is_done) {
@@ -496,6 +496,29 @@ pub fn letter(db: &Database, messages: &[Message]) -> AppResult<String> {
 pub fn letter_from(prompt: &str) -> Option<&str> {
     let from = prompt.trim_start().strip_prefix(LETTER)?.split([',', ':']).next()?;
     Some(if from == "itself" { "Crewisle" } else { from })
+}
+
+/// Sets the team of a lead and what it wrote aside, for the lead to go on in another conversation.
+/// If a team belongs to that one, it is there again.
+pub fn switch(db: &Database, lead_id: &str, from: Option<&str>, to: Option<&str>) -> AppResult<()> {
+    let mut connection = db.lock()?;
+    let connection = connection.transaction()?;
+    for table in ["agents", "team_messages"] {
+        let set_aside = format!("UPDATE {table} SET aside = ?2 WHERE lead_id = ?1 AND aside IS NULL");
+        connection.execute(&set_aside, [lead_id, from.unwrap_or_default()])?;
+        let bring_back = format!("UPDATE {table} SET aside = NULL WHERE lead_id = ?1 AND aside = ?2");
+        connection.execute(&bring_back, params![lead_id, to])?;
+    }
+    connection.execute("DELETE FROM team_files WHERE lead_id = ?1", [lead_id])?;
+    Ok(connection.commit()?)
+}
+
+/// Those that a lead brought in for another conversation.
+pub fn aside(db: &Database, lead_id: &str) -> AppResult<Vec<String>> {
+    let connection = db.lock()?;
+    let mut statement = connection.prepare("SELECT id FROM agents WHERE lead_id = ?1 AND aside IS NOT NULL")?;
+    let agents = statement.query_map([lead_id], |row| row.get(0))?;
+    Ok(agents.collect::<Result<_, _>>()?)
 }
 
 pub fn note_file(db: &Database, lead_id: &str, path: &str, agent_id: &str) -> AppResult<()> {

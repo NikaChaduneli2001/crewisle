@@ -89,7 +89,7 @@ fn no<T>(why: impl Into<String>) -> AppResult<T> {
     Err(AppError::Invalid(why.into()))
 }
 
-/// The agents of a team, its lead first.
+/// The agents of a team, its lead first. Those from another conversation of the lead are none of it.
 pub(super) fn members(db: &Database, lead_id: &str) -> AppResult<Vec<Agent>> {
     let all = agents::list(db)?;
     let (mut lead, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|agent| agent.id == lead_id);
@@ -741,26 +741,58 @@ impl Runtime {
         }
     }
 
-    /// Ends what a team is at, and waits for that. Returns whether there is one.
-    pub fn stop_helpers(&self, team: &str) -> AppResult<bool> {
+    /// Ends what a team is at, and waits for that.
+    pub fn stop_helpers(&self, team: &str) -> AppResult<()> {
         let helpers: Vec<_> = members(self.db(), team)?.into_iter().skip(1).collect();
-        if helpers.is_empty() {
-            return Ok(false);
-        }
         store::disband(self.db(), Some(team))?;
         thread::scope(|scope| {
             let stops: Vec<_> = helpers.iter().map(|helper| scope.spawn(|| self.stop(&helper.id))).collect();
             stops.into_iter().try_for_each(|stop| stop.join().unwrap_or(Ok(())))
         })?;
         // What one of them has said meanwhile is for nobody any more.
-        store::disband(self.db(), Some(team))?;
-        Ok(true)
+        store::disband(self.db(), Some(team))
     }
 
-    /// Says in the talk of a team that its lead knows nothing of what is above.
-    pub fn note_new_conversation(&self, team: &str) -> AppResult<()> {
-        store::add(self.db(), team, &New::new(Kind::Note, Party::Crewisle, Party::Team, "New conversation"))?;
-        self.changed(TEAM_CHANGED);
+    /// Has a lead begin without a team. The one it has stays with the conversation it leaves.
+    pub fn leave_team(&self, lead: &str, conversation: Option<&str>) -> AppResult<()> {
+        let earlier = lock(&self.teams().stayed).remove(lead);
+        self.switch(lead, earlier.as_deref().or(conversation), None)
+    }
+
+    fn switch(&self, lead: &str, from: Option<&str>, to: Option<&str>) -> AppResult<()> {
+        store::switch(self.db(), lead, from, to)?;
+        for event in [TEAM_CHANGED, AGENTS_CHANGED, PROJECTS_CHANGED] {
+            self.changed(event);
+        }
+        Ok(())
+    }
+
+    /// The person may have cleared the conversation of a lead in its terminal, or gone back to
+    /// another. Its team stays with the one it was in. While someone is still at work, that would
+    /// end it, so it is looked at again with the person's next words.
+    pub(super) fn take_along(&self, lead: &str, from: Option<&str>) -> AppResult<()> {
+        let (db, stayed) = (self.db(), &self.teams().stayed);
+        let _turn = lock(&self.teams().turn);
+        let from = lock(stayed).remove(lead).or(from.map(String::from));
+        let to = agents::get(db, lead)?.conversation;
+        if to == from {
+            return Ok(());
+        }
+        let helpers: Vec<_> = members(db, lead)?.into_iter().skip(1).collect();
+        if !helpers.is_empty() {
+            // Without a conversation to go back to, the team would be out of reach.
+            let Some(from) = &from else { return Ok(()) };
+            if helpers.iter().any(|helper| self.is_connected(&helper.id) && helper.status != Status::Completed) {
+                lock(stayed).insert(lead.to_owned(), from.clone());
+                return Ok(());
+            }
+        }
+        store::disband(db, Some(lead))?;
+        self.switch(lead, from.as_deref(), to.as_deref())?;
+        for helper in helpers.into_iter().filter(|helper| self.is_connected(&helper.id)) {
+            let runtime = self.clone();
+            thread::spawn(move || keep(runtime.stop(&helper.id)));
+        }
         Ok(())
     }
 
@@ -906,6 +938,7 @@ impl Runtime {
 
 /// Whom a prompt is from that Crewisle has typed for someone else.
 pub(super) use store::letter_from;
+pub(super) use store::aside;
 
 /// Gives all running agents of a team the same words, along with files.
 fn tell(db: &Db, runtime: &Runtime, team: &str, words: &str, files: &[String]) -> AppResult<()> {

@@ -22,6 +22,7 @@ const STEPS: &[M<'static>] = &[
     M::up(include_str!("../../migrations/0006_codex.sql")),
     M::up(include_str!("../../migrations/0007_teams.sql")),
     M::up(include_str!("../../migrations/0008_tasks_without_a_project.sql")),
+    M::up(include_str!("../../migrations/0009_teams_of_conversations.sql")),
 ];
 const MIGRATIONS: Migrations<'static> = Migrations::from_slice(STEPS);
 

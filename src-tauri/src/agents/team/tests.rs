@@ -718,23 +718,108 @@ fn a_team_is_stopped_with_its_lead() {
     assert!(failed && text.contains("The person has stopped Tester"), "{text}");
 }
 
+impl World {
+    fn names(&self) -> Vec<String> {
+        members(&self.db, LEAD).unwrap().into_iter().map(|agent| agent.name).collect()
+    }
+
+    /// The lead goes on in another conversation, as the person has chosen in its terminal.
+    fn turns(&self, source: &str, conversation: &str) {
+        self.report(LEAD, "SessionStart", json!({ "source": source, "session_id": conversation }));
+    }
+
+    /// The person writes to the lead there, and it is told this along with that.
+    fn says_in(&self, conversation: &str, words: &str) -> String {
+        match self.report(LEAD, "UserPromptSubmit", json!({ "prompt": words, "session_id": conversation })) {
+            Reply::Context(told) => told,
+            _ => String::new(),
+        }
+    }
+}
+
 #[test]
-fn a_new_conversation_of_the_lead_is_the_end_of_what_its_team_was_at() {
+fn a_new_conversation_of_the_lead_begins_without_the_team_of_the_one_before() {
     let w = world();
     let tester = w.helper("Tester");
     w.writes(&tester, "Lead", "Which one?", true);
+    let before = w.talk();
     super::super::start_anew(&w.db, &w.runtime, LEAD).unwrap();
     assert!(w.runtime.is_connected(LEAD) && !w.runtime.is_connected(&tester));
-    assert_eq!(w.talk().last().unwrap(), "crewisle > team note New conversation");
-    assert!(w.messages().iter().all(|it| !it.is_open && it.is_delivered), "nobody waits for anything from before");
-    w.report(LEAD, "SessionStart", json!({ "source": "startup" }));
+    assert_eq!((w.names(), w.talk()), (vec!["Backend".into()], vec![]));
+    w.turns("startup", "second");
     thread::sleep(Duration::from_millis(300));
-    assert_eq!(lock(&w.runtime.session(LEAD).unwrap().live).unread, None, "and nothing of it is typed for the lead");
+    assert_eq!(lock(&w.runtime.session(LEAD).unwrap().live).unread, None, "nothing from before is typed for the lead");
+    let told = w.says_in("second", "Now the sign-up");
+    assert!(!told.contains("Your team from before") && w.talk().is_empty(), "it works alone: {told}");
+    assert!(w.writes(LEAD, "Tester", "Test that too", true).0.contains("You work alone"));
 
-    let Reply::Context(told) = w.report(LEAD, "UserPromptSubmit", json!({ "prompt": "Now the sign-up" })) else { panic!() };
+    // Another one of the same name is someone else.
+    let another = w.helper("Tester");
+    assert_ne!(another, tester);
+    assert_eq!(w.talk()[..2], ["person > Lead note Now the sign-up", "Lead > Tester created The behavior changes"]);
+
+    // Nobody loses their work because the person looks at an earlier conversation.
+    let second = w.talk();
+    w.turns("resume", "c-lead");
+    assert!(w.runtime.is_connected(&another) && w.talk() == second);
+    w.ends(&another, "All pass");
+    let second = w.talk();
+    w.says_in("c-lead", "/usage");
+    assert_eq!((w.names(), &members(&w.db, LEAD).unwrap()[1].id), (vec!["Backend".into(), "Tester".into()], &tester));
+    assert_eq!(w.talk()[..before.len()], before);
+    let before = w.talk();
+    assert!(w.messages().iter().all(|it| !it.is_open && it.is_delivered), "nobody waits for anything from before");
+    w.until("the others have ended", || !w.runtime.is_connected(&another));
+    let told = w.says_in("c-lead", "Test that too");
     assert!(told.contains("Your team from before") && told.contains("Tester"), "{told}");
-    assert!(w.writes(LEAD, "Tester", "Test that too", true).0.starts_with("Sent"));
+    assert!(w.writes(LEAD, "Tester", "Please test that", true).0.starts_with("Sent"));
     w.until("it goes on when it is needed", || w.runtime.is_connected(&tester));
+
+    w.runtime.stop(&tester).unwrap();
+    assert!(w.talk().len() > before.len());
+    w.turns("resume", "second");
+    assert_eq!((members(&w.db, LEAD).unwrap()[1].id.clone(), w.talk()), (another.clone(), second));
+    super::super::remove(&w.db, &w.runtime, LEAD, false).unwrap();
+    for id in [LEAD, &tester, &another] {
+        assert!(agents::get(&w.db, id).is_err() && w.runtime.session(id).is_none(), "nobody is left behind");
+    }
+}
+
+#[test]
+fn clearing_the_terminal_of_the_lead_is_a_new_conversation_too() {
+    let w = world();
+    let tester = w.helper("Tester");
+    w.ends(LEAD, "It is at it");
+    w.turns("clear", "second");
+    assert_eq!(w.names(), ["Backend", "Tester"], "it is still at work");
+    w.says_in("second", "Now the sign-up");
+    w.report(LEAD, "Stop", json!({ "session_id": "second", "last_assistant_message": "What about it?" }));
+    assert_eq!(w.names(), ["Backend", "Tester"]);
+    w.turns("resume", "c-lead");
+    w.turns("compact", "c-lead");
+    assert_eq!(w.names(), ["Backend", "Tester"], "it is the same conversation");
+    w.ends(&tester, "All pass");
+    w.reads(LEAD);
+    w.ends(LEAD, "Done");
+    w.turns("clear", "third");
+    assert_eq!((w.names(), w.talk()), (vec!["Backend".into()], vec![]));
+    w.says_in("third", "Now the sign-up");
+    // It tells of the conversation only with the next words, as Codex can.
+    w.says_in("c-lead", "Back to the sign-in");
+    assert_eq!(w.names(), ["Backend", "Tester"]);
+}
+
+#[test]
+fn a_new_conversation_can_bring_in_as_many_as_the_first() {
+    let w = world();
+    for number in 0..MAX_HELPERS {
+        w.helper(&format!("Tester {number}"));
+    }
+    assert!(w.brings_in("One more").0.contains("is the most for one task"));
+    super::super::start_anew(&w.db, &w.runtime, LEAD).unwrap();
+    w.turns("startup", "second");
+    w.says_in("second", "Now the sign-up");
+    w.helper("Tester 0");
 }
 
 #[test]

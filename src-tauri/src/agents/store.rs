@@ -170,9 +170,10 @@ fn from_row(row: &Row) -> rusqlite::Result<Agent> {
     })
 }
 
+/// All agents, but for those that a lead brought in for another conversation than its present one.
 pub fn list(db: &Database) -> AppResult<Vec<Agent>> {
     let connection = db.lock()?;
-    let mut statement = connection.prepare(&format!("{SELECT} ORDER BY a.created_at, a.rowid"))?;
+    let mut statement = connection.prepare(&format!("{SELECT} WHERE a.aside IS NULL ORDER BY a.created_at, a.rowid"))?;
     let agents = statement.query_map([], from_row)?;
     Ok(agents.collect::<Result<_, _>>()?)
 }

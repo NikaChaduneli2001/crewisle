@@ -193,7 +193,7 @@ To give an agent its next task, open it and write in the island below its termin
 
 **Changes** and **Code**, above the terminal, show what the agent did. You can change the code there too, and Cmd+S saves it. **Terminal** beside them opens your own shell in the agent's folder, for example for `git push`. The plus sign adds another one, and the button with two columns splits the one you are in, up to four side by side. Drag the line between them to share the space. In a window of at least 1400 points the changes stay beside the conversation, until you hide them there, and on a large screen everything is drawn a little larger.
 
-**New conversation**, above the terminal, lets the same agent begin again with nothing said yet, for example when the next task has nothing to do with the last one. A long conversation also uses more of your limits with every message. The agent keeps its folder, account, model and notes, and what it changed stays. If it is still at work, you are asked first. To go back to an earlier conversation, type `/resume` in the terminal.
+**New conversation**, above the terminal, lets the same agent begin again with nothing said yet, for example when the next task has nothing to do with the last one. A long conversation also uses more of your limits with every message. The agent keeps its folder, account, model and notes, and what it changed stays. If it is still at work, you are asked first. Those it brought in, and what they wrote, stay with the conversation you leave, so it begins alone. To go back to an earlier conversation, type `/resume` in the terminal: its team is there again too.
 
 Closing the window leaves Crewisle and its agents running. Cmd+Q quits and stops them, and **Resume** continues an agent later.
 
@@ -317,7 +317,7 @@ Each agent has three more tools (`agents/team/tools.rs`), served beside those fo
 - An agent that makes the same call with the same failing result is told so after 5 times, and the call is refused after 10. With a result that is no failure it is 15 and 40. This holds for an agent that works alone too.
 - Two that wait for each other are noticed, and so is a helper that fails or that you stop: whoever waits for it is told.
 
-**What else holds.** One agent changes a file at a time, with its editing tools: until its turn is over, the others are told who has it. Commands are not covered by that. Helpers that are done end with the lead's task, and go on with what they know when someone writes to them. Stopping or removing the lead does the same to its helpers. An agent asks you one question at a time and goes on with what doesn't depend on the answer.
+**What else holds.** One agent changes a file at a time, with its editing tools: until its turn is over, the others are told who has it. Commands are not covered by that. Helpers that are done end with the lead's task, and go on with what they know when someone writes to them. Stopping or removing the lead does the same to its helpers. A team belongs to the conversation of the lead that it was made in: after **New conversation**, or `/clear` and `/resume` in the lead's terminal, the helpers and messages of the one before are set aside (`aside` in the database) and come back with it. If one of them is still at work when you do that in the terminal, it waits until they are done and you write to the lead again. An agent asks you one question at a time and goes on with what doesn't depend on the answer.
 
 ### What agents ask about
 

@@ -48,7 +48,7 @@ fn list(db: &Database) -> AppResult<Vec<Project>> {
     let mut statement = connection.prepare(
         "SELECT p.id, p.name, p.path, p.created_at, count(a.id),
                 count(a.id) FILTER (WHERE a.status IN ('starting', 'running', 'waiting_approval', 'waiting_input'))
-         FROM projects p LEFT JOIN agents a ON a.project_id = p.id
+         FROM projects p LEFT JOIN agents a ON a.project_id = p.id AND a.aside IS NULL
          WHERE NOT p.for_task
          GROUP BY p.id ORDER BY p.name COLLATE NOCASE, p.id",
     )?;

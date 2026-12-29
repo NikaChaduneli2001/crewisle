@@ -141,15 +141,14 @@ fn start(db: &Database, runtime: &Runtime, id: &str, fresh: bool, task: Option<T
 }
 
 /// Starts an agent with a conversation that has nothing in it yet. What goes on in the present one
-/// ends first, also for those that it brought in. The tool still has that one, for `/resume`.
+/// ends first, also for those that it brought in, and they stay with it. The tool still has that
+/// one, for `/resume`.
 fn start_anew(db: &Database, runtime: &Runtime, id: &str) -> AppResult<()> {
+    let left = store::get(db, id)?.conversation;
     runtime.stop(id)?;
-    let has_team = runtime.stop_helpers(id)?;
+    runtime.stop_helpers(id)?;
     start(db, runtime, id, true, None)?;
-    if has_team {
-        runtime.note_new_conversation(id)?;
-    }
-    Ok(())
+    runtime.leave_team(id, left.as_deref())
 }
 
 /// Gives an agent a new task, along with `files` that were attached, starting it if it is not
@@ -178,18 +177,19 @@ fn assign(db: &Database, runtime: &Runtime, id: &str, task: &str, files: &[Strin
 fn remove(db: &Database, runtime: &Runtime, id: &str, keep_files: bool) -> AppResult<()> {
     let agent = store::get(db, id)?;
     runtime.stop(id)?;
-    let mut leaving = team::members(db, id)?;
+    let mut leaving: Vec<_> = team::members(db, id)?.into_iter().map(|agent| agent.id).collect();
     for helper in &leaving[1..] {
-        runtime.stop(&helper.id)?;
+        runtime.stop(helper)?;
     }
+    leaving.extend(team::aside(db, id)?);
     if let (Some(root), None, false) = (&agent.worktree_path, &agent.lead_id, keep_files) {
         worktree::remove(&agent.project_path, root)?;
     }
     // The lead last, since the others go by it.
     leaving.reverse();
-    for agent in leaving {
-        store::delete(db, &agent.id)?;
-        runtime.forget(&agent.id);
+    for id in leaving {
+        store::delete(db, &id)?;
+        runtime.forget(&id);
     }
     own_folder::leave(db, &agent.project_id)
 }

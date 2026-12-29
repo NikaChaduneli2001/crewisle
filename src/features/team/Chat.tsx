@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef } from "react";
 import type { Agent, Message } from "../../types";
 import { Mark, nameOf, writerOf } from "./members";
 import { MessageText } from "./MessageText";
-import { isNewConversation, shown, threadsOf, type Show } from "./talk";
+import { shown, threadsOf, type Show } from "./talk";
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
@@ -73,15 +73,6 @@ const BroughtIn = ({ message, team }: { message: Message; team: Agent[] }) => (
   </p>
 );
 
-const BeganAnew = ({ message }: { message: Message }) => (
-  <p className={LINE}>
-    <span className="flex items-baseline gap-2">
-      <b className="font-semibold text-ink">{message.text}</b>
-      <Time at={message.createdAt} />
-    </span>
-  </p>
-);
-
 const NOTHING: Record<Show, string> = {
   all: "Nothing was written yet.",
   mine: "Nothing is for you yet.",
@@ -123,8 +114,6 @@ export function Chat({ messages, team, show }: { messages: Message[]; team: Agen
       {threads.map(({ first, replies }) =>
         first.kind === "created" ? (
           <BroughtIn key={first.id} message={first} team={team} />
-        ) : isNewConversation(first) ? (
-          <BeganAnew key={first.id} message={first} />
         ) : (
           <div key={first.id} className="space-y-3.5">
             <MessageRow message={first} team={team} />

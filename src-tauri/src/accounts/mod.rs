@@ -45,7 +45,7 @@ pub struct Account {
 
 const SELECT: &str = "SELECT id, name, config_dir, auth_status, email, plan, is_default,
            (SELECT count(*) FROM project_accounts WHERE account_id = accounts.id),
-           (SELECT count(*) FROM agents WHERE account_id = accounts.id),
+           (SELECT count(*) FROM agents WHERE account_id = accounts.id AND aside IS NULL),
            checked_at, provider
     FROM accounts";
 
@@ -178,6 +178,8 @@ fn remove(db: &Database, data_dir: &DataDir, id: &str) -> AppResult<Account> {
 
     let mut connection = db.lock()?;
     let transaction = connection.transaction()?;
+    // Helpers of an earlier conversation can't go on without it.
+    transaction.execute("DELETE FROM agents WHERE account_id = ?1 AND aside IS NOT NULL", [id])?;
     transaction.execute("DELETE FROM accounts WHERE id = ?1", [id])?;
     transaction.execute(
         "UPDATE accounts SET is_default = 1

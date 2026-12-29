@@ -63,15 +63,27 @@ test("a team is one entry in the list, which opens on what they write each other
 
 test("a new conversation ends what the team is at, which is asked about first", async () => {
   backend.agents = backend.agents.map((it) => ({ ...it, canResume: true }));
-  const line = message(6, "Crewisle", "", "New conversation", { sender: "crewisle", senderId: null, recipient: "team", recipientId: null });
-  backend.team = { ...backend.team, messages: [...backend.team.messages, line] };
-  const chat = await openTeam();
-  await chat.findByText("New conversation");
+  await openTeam();
   let asked = "";
   backend.overrides["plugin:dialog|message"] = ({ message }) => void (asked = message);
   await userEvent.click(screen.getByRole("button", { name: "New conversation" }));
   expect(asked).toContain("Login limits and Tester are not done yet");
   expect(backend.calls).toEqual([]);
+});
+
+test("a new conversation begins without the team and what it wrote", async () => {
+  backend.agents = backend.agents.map((it) => ({ ...it, canResume: true, status: "completed", question: null }));
+  await openTeam();
+  backend.overrides.start_agent = () => {
+    backend.agents = backend.agents.filter((it) => !it.leadId);
+    backend.team = { messages: [], files: {} };
+    return null;
+  };
+  await userEvent.click(screen.getByRole("button", { name: "New conversation" }));
+  await act(() => emit("agents:changed"));
+  await screen.findByRole("button", { name: "Conversation" });
+  expect(screen.queryByRole("log")).toBeNull();
+  expect(screen.queryByText("Tester")).toBeNull();
 });
 
 test("what an agent writes is shown without the signs of Markdown", async () => {

@@ -36,7 +36,7 @@ export function NewConversation({ agent, helpers, run, busy }: Props) {
       aria-label="New conversation"
       title={
         agent.canResume
-          ? "Begin again with nothing said yet. /resume in the terminal goes back to this one."
+          ? `Begin again with nothing said yet${helpers.length > 0 ? ", and without a team" : ""}. /resume in the terminal goes back to this one.`
           : "Nothing was said in this one yet"
       }
       disabled={busy || !agent.canResume}

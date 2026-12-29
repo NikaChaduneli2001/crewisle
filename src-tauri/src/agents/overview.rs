@@ -406,7 +406,7 @@ fn tasks(db: &Database, agent_id: &str) -> AppResult<Vec<Given>> {
 fn projects(db: &Database) -> AppResult<Vec<(String, String, u32)>> {
     let connection = db.lock()?;
     let mut statement = connection.prepare(
-        "SELECT name, path, (SELECT count(*) FROM agents WHERE project_id = p.id) FROM projects p
+        "SELECT name, path, (SELECT count(*) FROM agents WHERE project_id = p.id AND aside IS NULL) FROM projects p
          WHERE NOT for_task ORDER BY name COLLATE NOCASE",
     )?;
     let projects = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;

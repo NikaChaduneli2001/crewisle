@@ -24,20 +24,16 @@ const isBetweenAgents = ({ sender, recipient }: Message) => sender === "agent" &
 const isMine = ({ sender, recipient }: Message) => sender === "person" || recipient !== "agent";
 /** Who was brought in and why, and what was asked and answered. */
 const isDecision = ({ kind }: Message) => kind === "created" || kind === "question" || kind === "answer";
-/** Whether the lead began again there, and knows nothing of what is above. */
-export const isNewConversation = ({ sender, recipient }: Message) => sender === "crewisle" && recipient === "team";
 
 export function shown(messages: Message[], show: Show) {
   if (show === "all") return messages;
-  const isShown = show === "mine" ? isMine : isDecision;
-  return messages.filter((message) => isShown(message) || isNewConversation(message));
+  return messages.filter(show === "mine" ? isMine : isDecision);
 }
 
 /** Puts the messages in the order they are read in: what belongs together is together. */
 export function threadsOf(messages: Message[]): Thread[] {
   const threads: Thread[] = [];
   const homes = new Map<number, Thread>();
-  let begin = 0; // Nothing goes on across the beginning of a new conversation.
   for (const message of messages) {
     const asked = message.replyTo === null ? undefined : homes.get(message.replyTo);
     const isStart = message.kind === "created" || message.kind === "task" || message.kind === "report";
@@ -45,7 +41,7 @@ export function threadsOf(messages: Message[]): Thread[] {
     if (message.sender === "person" && message.kind === "answer") {
       home = asked;
     } else if (!isStart && isBetweenAgents(message)) {
-      home = threads.slice(Math.max(begin, threads.length - NEAR)).findLast(({ first, replies }) => {
+      home = threads.slice(-NEAR).findLast(({ first, replies }) => {
         const last = replies.at(-1) ?? first;
         return (
           first.kind !== "created" &&
@@ -59,7 +55,6 @@ export function threadsOf(messages: Message[]): Thread[] {
     } else {
       home = { first: message, replies: [] };
       threads.push(home);
-      if (isNewConversation(message)) begin = threads.length;
     }
     homes.set(message.id, home);
   }
