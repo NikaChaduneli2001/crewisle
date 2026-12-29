@@ -108,7 +108,7 @@ export function SettingsPage() {
       </Row>
       <Row
         label="Agents bring in others"
-        hint="Whom a task needs follows from what you ask for: a designer for how pages look, a reviewer, a security audit, someone to test or to look after a pipeline. Never for a small change unless you ask for it, and at most four at a time. Each uses up your limits about as much as a task of its own."
+        hint="Whom a task needs follows from what you ask for: a designer for how pages look, a reviewer, a security audit, someone to test or to look after a pipeline. Never for a small change unless you ask for it, and at most 15 for one task. Each uses up your limits about as much as a task of its own."
       >
         <Check label="Agents bring in others" checked={current.helpers} onChange={(helpers) => save({ helpers })} />
       </Row>

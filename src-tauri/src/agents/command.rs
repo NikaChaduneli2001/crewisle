@@ -110,6 +110,11 @@ impl Launch<'_> {
         for setting in hooks::codex::settings(&self.url("memory"), self.permissions == Permissions::Destructive) {
             command.args(["-c", &setting]);
         }
+        if self.agent.own_folder.is_some() {
+            // Crewisle made it, so there is nothing in it to be asked about.
+            let folder = json!(self.folder.to_string_lossy());
+            command.args(["-c", &format!("projects={{{folder}={{trust_level=\"trusted\"}}}}")]);
+        }
         let (model, effort, notices) = self.codex_model();
         if let Some(model) = &model {
             command.args(["--model", model]);

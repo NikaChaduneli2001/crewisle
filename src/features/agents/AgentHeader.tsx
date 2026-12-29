@@ -1,8 +1,9 @@
 import { confirm } from "@tauri-apps/plugin-dialog";
+import { FolderPlus } from "lucide-react";
 import { useState } from "react";
 import { Button, Menu, NameField } from "../../components/Controls";
 import { ProviderMark } from "../../components/ProviderMark";
-import { errorMessage, removeAgent, renameAgent, restartAgent, startAgent, stopAgent } from "../../services/backend";
+import { errorMessage, makeProject, removeAgent, renameAgent, restartAgent, showMade, startAgent, stopAgent } from "../../services/backend";
 import { setDraft } from "../../store/drafts";
 import { forgetEdits, useUnsaved } from "../../store/edits";
 import { forgetShells } from "../../store/shells";
@@ -55,7 +56,9 @@ export function AgentHeader({ agent, helpers, limits, run, busy, onClose }: Prop
     const confirmed = await confirm(
       agent.worktreePath
         ? `Its history goes too.${team} Its worktree is deleted if everything in it is committed, along with files Git ignores there. The branch ${agent.branch} stays.${lost}`
-        : `Its history goes too.${team} The project's files are not touched.${lost}`,
+        : agent.ownFolder
+          ? `Its history goes too.${team} What it made stays in ${agent.ownFolder}.${lost}`
+          : `Its history goes too.${team} The project's files are not touched.${lost}`,
       { title: `Remove ${agent.name}?`, kind: "warning", okLabel: "Remove" },
     );
     if (!confirmed) return;
@@ -102,12 +105,21 @@ export function AgentHeader({ agent, helpers, limits, run, busy, onClose }: Prop
       </div>
       <div className="max-w-[45%] min-w-0 text-right text-faint">
         <p className="truncate leading-7">
-          {agent.projectName}
+          {agent.projectName ?? "No project"}
           {agent.branch && <span className="select-text">, on {agent.branch}</span>}
           {inUse && !leads && `, ${inUse}`}
         </p>
         {leads ? (
           <p>{helpers.length === 1 ? "1 agent brought in for it" : `${helpers.length} agents brought in for it`}</p>
+        ) : agent.ownFolder ? (
+          <button
+            type="button"
+            title="Show its folder in the Finder"
+            onClick={() => void run(() => showMade(agent.id))}
+            className="max-w-full truncate hover:text-ink"
+          >
+            {agent.ownFolder}
+          </button>
         ) : (
           <p className="flex items-center justify-end gap-1.5 truncate">
             <LimitRing limits={limits} />
@@ -118,6 +130,16 @@ export function AgentHeader({ agent, helpers, limits, run, busy, onClose }: Prop
         )}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
+        {agent.ownFolder && (
+          <Button
+            title="Its folder becomes a project, in which other agents can work too"
+            disabled={busy}
+            onClick={() => run(() => makeProject(agent.projectId))}
+          >
+            <FolderPlus size={15} aria-hidden />
+            Make it a project
+          </Button>
+        )}
         {agent.connected ? (
           <Button disabled={busy} onClick={() => run(() => stopAgent(agent.id))}>
             {leads ? "Stop all" : "Stop"}

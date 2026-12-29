@@ -13,6 +13,7 @@ import type {
   Environment,
   Files,
   GitStatus,
+  Made,
   MemoryDraft,
   MemoryEntry,
   NoticeAccess,
@@ -54,6 +55,8 @@ export const addProject = (path: string) => invoke<Project>("add_project", { pat
 export const renameProject = (id: string, name: string) => invoke<void>("rename_project", { id, name });
 export const setProjectAccounts = (id: string, accountIds: string[]) =>
   invoke<void>("set_project_accounts", { id, accountIds });
+/** Turns the folder of a task without a project into a project, by its hidden one. */
+export const makeProject = (id: string) => invoke<void>("make_project", { id });
 export const removeProject = (id: string) => invoke<void>("remove_project", { id });
 
 export const listAgents = () => invoke<Agent[]>("list_agents");
@@ -129,6 +132,18 @@ export const saveFile = (id: string, path: string, text: string, version: string
 /** How many files have changes that are not saved, for quitting to ask about. */
 export const noteUnsaved = (count: number) => invoke<void>("note_unsaved", { count });
 export const getAgentGit = (id: string) => invoke<GitStatus>("get_agent_git", { id });
+
+/** What is in the folder of a task without a project. */
+export const listMade = (id: string, limit?: number) => invoke<Made>("list_made", { id, limit });
+export const readMade = (id: string, path: string) => invoke<ArrayBuffer>("read_made", { id, path });
+/** Opens a document in its own app, and shows anything else in the Finder. */
+export const openMade = (id: string, path: string) => invoke<void>("open_made", { id, path });
+/** Shows the whole folder in the Finder. */
+export const showMade = (id: string) => invoke<void>("show_made", { id });
+/** Copies a file to another place. */
+export const exportMade = (id: string, path: string, to: string) => invoke<void>("export_made", { id, path, to });
+/** Opens a web page or a new mail outside Crewisle. */
+export const openLink = (url: string) => invoke<void>("open_link", { url });
 
 /** The person's own shells in an agent's folder. */
 export const listShells = (id: string) => invoke<Shell[]>("list_shells", { id });

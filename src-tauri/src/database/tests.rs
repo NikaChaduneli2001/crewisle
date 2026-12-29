@@ -61,7 +61,7 @@ fn reopening_keeps_data_and_restricts_access() {
         .unwrap()
         .lock()
         .unwrap()
-        .execute("INSERT INTO projects VALUES ('p', 'Kept', '/p', NULL, ?1, ?1)", [T])
+        .execute("INSERT INTO projects (id, name, path, created_at, updated_at) VALUES ('p', 'Kept', '/p', ?1, ?1)", [T])
         .unwrap();
 
     let reopened = Database::open(&path).unwrap();
@@ -78,7 +78,7 @@ fn a_settled_database_is_whole_in_one_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("crewisle.db");
     let db = Database::open(&path).unwrap();
-    db.lock().unwrap().execute("INSERT INTO projects VALUES ('p', 'Kept', '/p', NULL, ?1, ?1)", [T]).unwrap();
+    db.lock().unwrap().execute("INSERT INTO projects (id, name, path, created_at, updated_at) VALUES ('p', 'Kept', '/p', ?1, ?1)", [T]).unwrap();
     db.settle().unwrap();
     fs::copy(&path, dir.path().join("copy.db")).unwrap();
     assert_eq!(count(&Database::open(&dir.path().join("copy.db")).unwrap(), "SELECT count(*) FROM projects"), 1);

@@ -23,7 +23,7 @@ export function NewConversation({ agent, helpers, run, busy }: Props) {
     if (atWork.length > 0) {
       const names = new Intl.ListFormat("en").format(atWork.map((it) => it.name));
       const confirmed = await confirm(
-        `${names} ${atWork.length === 1 ? "is" : "are"} not done yet, and that ends here. What was changed in the project stays.`,
+        `${names} ${atWork.length === 1 ? "is" : "are"} not done yet, and that ends here. What was ${agent.ownFolder ? "made" : "changed in the project"} stays.`,
         { title: "Start a new conversation?", kind: "warning", okLabel: "Start new" },
       );
       if (!confirmed) return;

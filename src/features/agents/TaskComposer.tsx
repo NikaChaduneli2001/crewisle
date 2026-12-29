@@ -76,7 +76,9 @@ export function TaskComposer({ team, field, run, busy, children }: Props) {
       placeholder={
         isTeam
           ? `Write to ${agent ? name : "everyone"}, or @ someone else`
-          : `Give ${lead.name} ${lead.task ? "its next" : "a"} task`
+          : lead.ownFolder && lead.task
+            ? "Ask for a change"
+            : `Give ${lead.name} ${lead.task ? "its next" : "a"} task`
       }
       text={text}
       onText={write}

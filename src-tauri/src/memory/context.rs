@@ -66,8 +66,8 @@ fn changes(db: &Database, scope: &Scope, since: &str) -> AppResult<Option<String
 /// Everything the agent should know. Nothing when nothing is remembered.
 pub fn full(db: &Database, scope: &Scope) -> AppResult<Option<String>> {
     let entries = store::visible(db, scope)?;
-    let (agent, project): (String, String) = db.lock()?.query_row(
-        "SELECT a.name, p.name FROM agents a JOIN projects p ON p.id = a.project_id WHERE a.id = ?1",
+    let (agent, project): (String, Option<String>) = db.lock()?.query_row(
+        "SELECT a.name, iif(p.for_task, NULL, p.name) FROM agents a JOIN projects p ON p.id = a.project_id WHERE a.id = ?1",
         [scope.agent_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
@@ -89,7 +89,7 @@ pub fn full(db: &Database, scope: &Scope) -> AppResult<Option<String>> {
 
     let notes = active("project");
     if !notes.is_empty() {
-        text.add(&format!("\n## The project {project}\n"));
+        text.add(&project.map_or("\n## This task\n".into(), |project| format!("\n## The project {project}\n")));
     }
     for category in &CATEGORIES {
         let here: Vec<_> = notes.iter().filter(|entry| entry.category == category.id).copied().collect();

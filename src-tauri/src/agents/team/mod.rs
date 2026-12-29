@@ -25,6 +25,7 @@ pub use store::Message;
 
 use super::{
     command::Task,
+    overview,
     repeats::Outcome,
     runtime::{keep, lock, Question, Runtime, Session},
     store::{self as agents, Agent, NewAgent, Status},
@@ -42,8 +43,8 @@ use crate::{
 use store::{Kind, New, Party, Talk};
 use tools::Part;
 
-/// As many as one lead can keep track of, and an account can pay for.
-const MAX_HELPERS: u32 = 4;
+/// As many as the person wants for one task at most. What they cost is limited further below.
+const MAX_HELPERS: u32 = 15;
 /// In percent of an account's shortest limit. A helper that is brought in after that could run
 /// out of it before it is done.
 const TOO_MUCH_USED: f64 = 85.0;
@@ -94,6 +95,11 @@ pub(super) fn members(db: &Database, lead_id: &str) -> AppResult<Vec<Agent>> {
     let (mut lead, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|agent| agent.id == lead_id);
     lead.extend(others.into_iter().filter(|agent| agent.lead_id.as_deref() == Some(lead_id)));
     Ok(lead)
+}
+
+/// What a team has written, oldest first.
+pub(super) fn talk(db: &Database, lead_id: &str) -> AppResult<Vec<Message>> {
+    store::list(db, lead_id)
 }
 
 fn name_in_team(agent: &Agent) -> &str {
@@ -160,8 +166,13 @@ impl Runtime {
     pub fn use_tools(&self, session: &Arc<Session>, message: &Value) -> Option<Value> {
         if message["method"] == "tools/call" {
             let params = &message["params"];
-            if let Some(call) = tools::call(params) {
-                let (text, failed) = match self.carry_out(session, call) {
+            let looks = || overview::call(params).filter(|_| session.sees_all());
+            let done = match tools::call(params) {
+                Some(call) => Some(self.carry_out(session, call)),
+                None => looks().map(|look| overview::show(self.db(), self, &session.agent_id, &look)),
+            };
+            if let Some(done) = done {
+                let (text, failed) = match done {
                     Ok(text) => (text, false),
                     Err(error) => {
                         let (name, text) = (params["name"].as_str().unwrap_or_default(), error.to_string());
@@ -179,6 +190,9 @@ impl Runtime {
             if let Some(offered) = reply.as_mut().and_then(|reply| reply["result"]["tools"].as_array_mut()) {
                 let can_run = self.can_run(session);
                 offered.extend(tools::offered(can_run.as_deref()));
+                if session.sees_all() {
+                    offered.extend(overview::offered());
+                }
             }
         }
         reply

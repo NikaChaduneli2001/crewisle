@@ -25,7 +25,7 @@ struct Snapshot: Decodable, Equatable {
 
     var done: [Agent] { agents.filter { finished.contains($0.id) } }
 
-    /// The only ones there are, if they are one team. A lead brings in no more than have a dot each.
+    /// The only ones there are, if they are one team.
     var onlyTeam: Team? {
         let teams = Team.all(agents)
         return teams.count == 1 && !teams[0].helpers.isEmpty ? teams[0] : nil

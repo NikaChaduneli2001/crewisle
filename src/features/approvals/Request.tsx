@@ -44,7 +44,8 @@ export function RequestRow({ approval, agent }: { approval: Approval; agent: Age
       <div className="min-w-0 flex-1">
         <p className="font-round text-[19px]/7 font-semibold break-words">{approval.title}</p>
         <button type="button" onClick={() => openAgent(agent.id)} className="text-waiting hover:text-ink">
-          {agent.name} in {agent.projectName}
+          {agent.name}
+          {agent.projectName && ` in ${agent.projectName}`}
         </button>
         {time && <span className="ml-3 text-faint">Waits {time}</span>}
         {approval.reason && <span className="ml-3 text-muted">{approval.reason}</span>}

@@ -1,4 +1,4 @@
-import { FileDiff, FileCode, Save, Undo2, type LucideIcon } from "lucide-react";
+import { Eye, FileDiff, FileCode, Save, Undo2, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Button } from "../../components/Controls";
 import { useKept } from "../../hooks/useLive";
@@ -29,6 +29,8 @@ interface Props {
   diff?: "split" | "unified";
   /** Goes to the other way to look at the file. */
   onSwitch?: () => void;
+  /** Shows it as it is meant to be read. */
+  onRead?: () => void;
   /** Called with each change the person makes. */
   onEdit: () => void;
   /** Called when the file on the disk may be another. */
@@ -36,7 +38,7 @@ interface Props {
 }
 
 /** One file, with its name above it. Give it the file as its key. */
-export function FilePane({ agentId, since, path, change, look, diff, onSwitch, onEdit, onSaved }: Props) {
+export function FilePane({ agentId, since, path, change, look, diff, onSwitch, onRead, onEdit, onSaved }: Props) {
   const oldPath = change?.oldPath ?? null;
   // `look` is not used, but asks for a new one.
   const load = useCallback(() => readFile(agentId, since, path, oldPath), [agentId, since, path, oldPath, look]);
@@ -119,6 +121,11 @@ export function FilePane({ agentId, since, path, change, look, diff, onSwitch, o
               </HeaderButton>
             </>
           )}
+          {onRead && !isChanged && (
+            <HeaderButton icon={Eye} onClick={onRead}>
+              Read
+            </HeaderButton>
+          )}
           {onSwitch && (
             <HeaderButton icon={diff ? FileCode : FileDiff} onClick={onSwitch}>
               {diff ? "Whole file" : "Only changes"}
@@ -161,16 +168,19 @@ interface HeaderButtonProps {
   title?: string;
   disabled?: boolean;
   onClick: () => void;
+  /** When its text is shown, where there may be no room for it. */
+  text?: string;
   children: string;
 }
 
-const HeaderButton = ({ icon: Icon, children, ...props }: HeaderButtonProps) => (
+export const HeaderButton = ({ icon: Icon, text = "", children, ...props }: HeaderButtonProps) => (
   <button
     type="button"
+    aria-label={children}
     {...props}
     className="flex shrink-0 items-center gap-1.5 rounded-full px-2 py-1 text-muted hover:bg-white/8 hover:text-ink disabled:opacity-50"
   >
     <Icon size={14} aria-hidden />
-    {children}
+    <span className={text}>{children}</span>
   </button>
 );

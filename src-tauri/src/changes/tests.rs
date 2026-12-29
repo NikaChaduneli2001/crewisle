@@ -113,6 +113,159 @@ fn a_task_shows_its_own_changes_even_when_they_are_committed() {
     assert_eq!(w.short(Since::Task), [""; 0], "the next task starts anew");
 }
 
+impl World {
+    /// Another repository that this one pushes to.
+    fn remote(&self) {
+        let remote = self.dir.path().join("remote.git").to_string_lossy().into_owned();
+        git::run(self.folder(), &["init", "--bare", &remote]).unwrap();
+        git::run(self.folder(), &["remote", "add", "origin", &remote]).unwrap();
+    }
+
+    fn push(&self) {
+        git::run(self.folder(), &["push", "origin", "HEAD"]).unwrap();
+    }
+
+    fn pushed(&self) -> bool {
+        match list(&self.snapshots, &self.agent, self.folder(), Since::Task).unwrap() {
+            Changes::Known { pushed, .. } => pushed,
+            Changes::NotRepository => panic!("it is a repository"),
+        }
+    }
+
+    fn whole_task(&self) -> usize {
+        since_task(&self.snapshots, &self.agent, self.folder()).unwrap().0.len()
+    }
+}
+
+#[test]
+fn what_a_task_has_pushed_is_done_with() {
+    let w = world(true);
+    w.remote();
+    w.push();
+    w.begin();
+    w.write("a.txt", "one\n2\nthree\n");
+    w.write("new.txt", "x\n");
+    fs::rename(w.folder().join("old.txt"), w.folder().join("moved.txt")).unwrap();
+    let all = ["M a.txt +1 -1", "R moved.txt +0 -0", "A new.txt +1 -0"];
+    assert_eq!(w.short(Since::Task), all);
+    commit(w.folder(), "second");
+    assert_eq!((w.short(Since::Task), w.pushed()), (all.map(String::from).to_vec(), false), "a commit is not enough");
+    w.push();
+    assert_eq!((w.short(Since::Task), w.pushed()), (vec![], true));
+    assert_eq!(w.whole_task(), 3, "whoever is asked to look at it still hears of all");
+
+    // What comes after it is compared with what was pushed.
+    w.write("a.txt", "one\n2\n3\n");
+    fs::remove_file(w.folder().join("new.txt")).unwrap();
+    assert_eq!(w.short(Since::Task), ["M a.txt +1 -1", "D new.txt +0 -1"]);
+    assert_eq!(w.read(Since::Task, "a.txt"), (text("one\n2\nthree\n"), text("one\n2\n3\n")));
+    commit(w.folder(), "third");
+    assert_eq!(w.short(Since::Task), ["M a.txt +1 -1", "D new.txt +0 -1"]);
+    w.push();
+    assert_eq!(w.short(Since::Task), [""; 0]);
+}
+
+#[test]
+fn a_push_does_not_make_what_was_there_before_the_agents() {
+    let w = world(true);
+    w.remote();
+    w.push();
+    // The person had a commit of their own, and something that was not committed.
+    w.write("early.txt", "x\n");
+    commit(w.folder(), "early");
+    w.write("old.txt", "mine\n");
+    w.write("notes.txt", "mine\n");
+    w.begin();
+    w.push();
+    assert_eq!((w.short(Since::Task), w.pushed()), (vec![], false), "nothing of the task is pushed");
+
+    w.write("a.txt", "agent\n");
+    w.write("b.txt", "agent\n");
+    let own = |arguments: &[&str]| git::run(w.folder(), arguments).unwrap();
+    own(&["add", "a.txt"]);
+    own(&["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "part"]);
+    w.push();
+    assert_eq!((w.short(Since::Task), w.pushed()), (vec!["A b.txt +1 -0".into()], true));
+    // That the agent undid what the person had not committed must still be seen.
+    own(&["checkout", "--", "old.txt"]);
+    assert_eq!(w.short(Since::Task), ["A b.txt +1 -0", "M old.txt +6 -1"]);
+}
+
+#[test]
+fn a_first_push_and_one_from_an_own_branch_count_as_well() {
+    let w = world(false);
+    git::run(w.folder(), &["init", "-b", "main"]).unwrap();
+    w.write("app/a.txt", "1\n");
+    w.begin();
+    w.write("app/b.txt", "1\n");
+    commit(w.folder(), "first");
+    assert_eq!(w.short(Since::Task), ["A app/b.txt +1 -0"], "there is no remote");
+    w.remote();
+    w.push();
+    assert_eq!(w.short(Since::Task), [""; 0]);
+
+    w.begin();
+    git::run(w.folder(), &["checkout", "-b", "own"]).unwrap();
+    w.write("app/b.txt", "2\n");
+    commit(w.folder(), "second");
+    assert_eq!(w.short(Since::Task), ["M app/b.txt +1 -1"]);
+    w.push();
+    assert_eq!(w.short(Since::Task), [""; 0]);
+    // Rewritten after the push, it has to be pushed again.
+    let again = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "--amend", "-m", "x"];
+    git::run(w.folder(), &again).unwrap();
+    assert_eq!(w.short(Since::Task), ["M app/b.txt +1 -1"]);
+}
+
+#[test]
+fn a_push_is_seen_from_a_folder_inside_the_repository() {
+    let mut w = world(true);
+    w.write("app/code.txt", "1\n");
+    commit(w.folder(), "app");
+    w.remote();
+    w.push();
+    let root = w.agent.project_path.clone();
+    w.agent.project_path = root.join("app");
+    w.begin();
+    fs::write(root.join("app/code.txt"), "2\n").unwrap();
+    fs::write(root.join("app/ფაილი.txt"), "1\n").unwrap();
+    commit(&root, "both");
+    w.push();
+    assert_eq!((w.short(Since::Task), w.pushed()), (vec![], true));
+    fs::write(root.join("app/code.txt"), "3\n").unwrap();
+    assert_eq!(w.read(Since::Task, "code.txt"), (text("2\n"), text("3\n")));
+    assert_eq!(w.short(Since::Task), ["M code.txt +1 -1"]);
+}
+
+#[test]
+fn what_a_snapshot_leaves_out_is_not_called_deleted() {
+    let w = world(true);
+    w.remote();
+    w.push();
+    w.begin();
+    w.write("ignored/kept.txt", "x\n");
+    git::run(w.folder(), &["add", "-f", "ignored/kept.txt"]).unwrap();
+    commit(w.folder(), "second");
+    w.push();
+    assert_eq!(w.short(Since::Task), [""; 0]);
+    assert_eq!(w.short(Since::Commit), [""; 0]);
+}
+
+#[test]
+fn a_task_that_an_older_crewisle_saw_begin_stays_whole() {
+    let w = world(true);
+    w.remote();
+    w.begin();
+    let kept = w.dir.path().join("snapshots/x/base");
+    let tree = fs::read_to_string(&kept).unwrap().lines().next().unwrap().to_owned();
+    fs::write(&kept, &tree).unwrap();
+    w.write("a.txt", "2\n");
+    commit(w.folder(), "second");
+    w.push();
+    assert_eq!(w.snapshots.base("x"), Some(tree));
+    assert_eq!(w.short(Since::Task), ["M a.txt +1 -3"]);
+}
+
 #[test]
 fn the_repository_stays_as_it_was() {
     let w = world(true);

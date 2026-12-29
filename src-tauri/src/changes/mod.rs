@@ -1,6 +1,7 @@
 //! What an agent has changed in its folder, and the code there. Files are only written when the
 //! person saves what they changed in one.
 
+pub mod made;
 mod save;
 mod snapshots;
 
@@ -34,7 +35,8 @@ const NOT_CODE: [&str; 4] = [".git", "node_modules", "target", ".venv"];
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Since {
-    /// The start of the agent's task, whether or not it has committed since.
+    /// The start of the agent's task, whether or not it has committed since. What it has pushed is
+    /// done with and does not count any more.
     Task,
     Commit,
     /// Where the agent's own branch began.
@@ -47,6 +49,8 @@ pub enum Changes {
     Known {
         /// Not always what was asked for: the start of a task is only known if Crewisle saw it.
         since: Since,
+        /// Whether something is left out because it has been pushed since.
+        pushed: bool,
         /// The first of them, by path.
         files: Vec<Change>,
         count: usize,
@@ -145,23 +149,30 @@ fn is_no_repository(problem: &str) -> bool {
     problem.contains("not a git repository")
 }
 
-/// The tree to compare with, and what it stands for.
-fn base(snapshots: &Snapshots, agent: &Agent, folder: &Path, since: Since) -> AppResult<(Since, String)> {
+/// What to compare with.
+struct Base {
+    since: Since,
+    tree: String,
+    pushed: bool,
+}
+
+fn base(snapshots: &Snapshots, agent: &Agent, folder: &Path, since: Since) -> AppResult<Base> {
     let tree = |of: &str| git::run(folder, &["rev-parse", "--verify", "--quiet", &format!("{of}^{{tree}}")]);
     let known = match since {
-        Since::Task => snapshots.base(&agent.id),
+        Since::Task => snapshots.unpushed(&agent.id, folder),
         Since::Branch if agent.worktree_path.is_some() => git::run(&agent.project_path, &["rev-parse", "HEAD"])
             .and_then(|project| git::run(folder, &["merge-base", "HEAD", project.trim()]))
             .and_then(|fork| tree(fork.trim()))
-            .ok(),
+            .ok()
+            .map(|tree| (tree, false)),
         _ => None,
     };
-    if let Some(tree) = known {
-        return Ok((since, tree.trim().to_owned()));
+    if let Some((tree, pushed)) = known {
+        return Ok(Base { since, tree: tree.trim().to_owned(), pushed });
     }
-    // Without a commit everything is new, compared with a tree that has nothing in it.
-    let last = tree("HEAD").or_else(|_| git::run(folder, &["hash-object", "-t", "tree", "--stdin"]));
-    Ok((Since::Commit, last.map_err(AppError::Tool)?.trim().to_owned()))
+    // Without a commit everything is new.
+    let last = tree("HEAD").or_else(|_| git::empty_tree(folder)).map_err(AppError::Tool)?;
+    Ok(Base { since: Since::Commit, tree: last.trim().to_owned(), pushed: false })
 }
 
 fn list(snapshots: &Snapshots, agent: &Agent, folder: &Path, since: Since) -> AppResult<Changes> {
@@ -170,23 +181,38 @@ fn list(snapshots: &Snapshots, agent: &Agent, folder: &Path, since: Since) -> Ap
         Err(problem) if is_no_repository(&problem) => return Ok(Changes::NotRepository),
         Err(problem) => return Err(AppError::Tool(format!("The changes could not be read: {problem}"))),
     };
-    let (since, before) = base(snapshots, agent, folder, since)?;
-    let mut compare = snapshots.git(&agent.id, folder).map_err(AppError::Tool)?;
-    compare.args(["diff-tree", "-r", "-z", "-M", "--raw", "--numstat", "--relative", "--no-ext-diff", &before, &now]);
-    let mut files = parse(&git::run_command(compare, None).map_err(AppError::Tool)?);
-    let sum = |lines: fn(&Change) -> Option<u64>| files.iter().filter_map(lines).sum();
-    let (count, added, removed) = (files.len(), sum(|file| file.added), sum(|file| file.removed));
+    let Base { since, tree, pushed } = base(snapshots, agent, folder, since)?;
+    let mut files = compare(snapshots, agent, folder, &tree, &now).map_err(AppError::Tool)?;
+    let (count, added, removed) = (files.len(), sum(&files, |file| file.added), sum(&files, |file| file.removed));
     files.truncate(MAX_CHANGES);
-    Ok(Changes::Known { since, files, count, added, removed })
+    Ok(Changes::Known { since, pushed, files, count, added, removed })
+}
+
+fn sum(files: &[Change], lines: fn(&Change) -> Option<u64>) -> u64 {
+    files.iter().filter_map(lines).sum()
+}
+
+/// What differs between two trees.
+fn compare(snapshots: &Snapshots, agent: &Agent, folder: &Path, before: &str, now: &str) -> Result<Vec<Change>, String> {
+    let mut compare = snapshots.git(&agent.id, folder)?;
+    compare.args(["diff-tree", "-r", "-z", "-M", "--raw", "--numstat", "--relative", "--no-ext-diff", before, now]);
+    let mut files = parse(&git::run_command(compare, None)?);
+    // A commit can have what a snapshot leaves out, such as a very large file. That is not gone.
+    let is_there = |path: &str| folder.join(path).symlink_metadata().is_ok_and(|about| !about.is_dir());
+    files.retain(|file| file.kind != Kind::Deleted || !is_there(&file.path));
+    Ok(files)
 }
 
 /// What was changed since an agent's task began, by whomever, and how many lines that are in all.
+/// Unlike in the window, what has been pushed counts: another agent may be asked to look at it.
 /// Nothing if that is not known, as without Git.
 pub fn since_task(snapshots: &Snapshots, agent: &Agent, folder: &Path) -> Option<(Vec<Change>, u64)> {
-    match list(snapshots, agent, folder, Since::Task) {
-        Ok(Changes::Known { since: Since::Task, files, added, removed, .. }) => Some((files, added + removed)),
-        _ => None,
-    }
+    let start = snapshots.base(&agent.id)?;
+    let now = snapshots.now(&agent.id, folder).ok()?;
+    let mut files = compare(snapshots, agent, folder, &start, &now).ok()?;
+    let lines = sum(&files, |file| file.added) + sum(&files, |file| file.removed);
+    files.truncate(MAX_CHANGES);
+    Some((files, lines))
 }
 
 /// Reads the list of files, and the list with their lines that comes after it.
@@ -231,7 +257,7 @@ fn read(
         Err(problem) if is_no_repository(&problem) => return Ok(Sides { before: after.clone(), after, version }),
         result => result.map_err(AppError::Tool)?,
     };
-    let (_, tree) = base(snapshots, agent, folder, since)?;
+    let Base { tree, .. } = base(snapshots, agent, folder, since)?;
     let before = former(snapshots, agent, folder, &tree, old_path.unwrap_or(path)).map_err(AppError::Tool)?;
     Ok(Sides { before, after, version })
 }

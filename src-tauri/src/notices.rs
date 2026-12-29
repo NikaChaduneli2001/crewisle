@@ -145,7 +145,7 @@ fn reminder(agent: Agent) -> Notice {
         title: format!("{} still waits for your {what}", agent.name),
         text: agent.question.or(agent.activity).unwrap_or_default(),
         agent: agent.id,
-        project: agent.project_name,
+        project: agent.project_name.unwrap_or_default(),
         is_request: true,
         is_reminder: true,
     }
@@ -172,7 +172,7 @@ fn since(
 ) -> AppResult<(bool, Vec<Notice>)> {
     let connection = db.lock()?;
     let mut statement = connection.prepare(
-        "SELECT e.id, e.kind, e.summary, a.id, a.name, p.name
+        "SELECT e.id, e.kind, e.summary, a.id, a.name, iif(p.for_task, '', p.name)
          FROM agent_events e JOIN agents a ON a.id = e.agent_id JOIN projects p ON p.id = a.project_id
          WHERE e.id > ?1 ORDER BY e.id",
     )?;

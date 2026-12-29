@@ -30,8 +30,7 @@ const paste = (target: HTMLElement, files: File[], text = "") =>
 
 async function openForm() {
   const view = render(<AgentsPage />);
-  await act(() => useNavigation.getState().openNewTask());
-  await userEvent.type(await screen.findByLabelText("Name"), "Backend");
+  await act(() => useNavigation.getState().openNewTask("Talk"));
   await screen.findByText(/appear in the project folder/);
   return view;
 }
@@ -67,7 +66,7 @@ test("a new agent gets the files that were chosen, dropped and pasted", async ()
   screen.getByText(/Write what it should do/);
   await userEvent.type(screen.getByLabelText("Task"), "Look");
   await userEvent.click(start);
-  await screen.findByRole("heading", { name: "Backend" });
+  await screen.findByRole("heading", { name: "Look" });
   expect(calls("assign_task")).toEqual([{ id: "new", task: "Look", files: ["plan.pdf", "shot.png", "image.png"] }]);
   const sent = backend.calls.findIndex(([name]) => name === "assign_task");
   expect(backend.calls.slice(0, sent).filter(([name]) => name === "release_files")).toHaveLength(1);
@@ -84,10 +83,10 @@ test("text is pasted as text, also when a picture of it comes along", async () =
 });
 
 test("what is not sent is let go", async () => {
-  await openForm();
+  const form = await openForm();
   await drag("drop", "/desk/a.txt");
   await screen.findByText("a.txt");
-  await userEvent.click(screen.getByRole("button", { name: "Agents" }));
+  form.unmount();
   expect(calls("release_files")).toEqual([{ ids: ["a.txt"] }]);
 });
 

@@ -58,7 +58,7 @@ pub fn handle(db: &Database, scope: &Scope, message: &Value) -> Handled {
             })
         }),
         "ping" => Ok(json!({})),
-        "tools/list" => settings::load(db).map(|settings| json!({ "tools": tools(&settings) })),
+        "tools/list" => settings::load(db).map(|settings| json!({ "tools": tools(&settings, scope.sees_all) })),
         "tools/call" => {
             // A tool that fails tells the agent why in its result. That is no error of the protocol.
             let (text, failed) = match call(db, scope, &message["params"]) {
@@ -87,11 +87,12 @@ fn learned(settings: &Settings) -> Vec<&'static store::Category> {
     CATEGORIES.iter().filter(|category| settings.learns(category.layer)).collect()
 }
 
-fn tools(settings: &Settings) -> Vec<Value> {
+fn tools(settings: &Settings, sees_all: bool) -> Vec<Value> {
     let text = |description: &str| json!({ "type": "string", "description": description });
+    let about = if sees_all { "every project and every agent" } else { "this project and your own earlier work" };
     let mut tools = vec![json!({
         "name": "search_memory",
-        "description": "Finds notes about the person, this project and your own earlier work, and what was done in earlier sessions.",
+        "description": format!("Finds notes about the person, {about}, and what was done in earlier sessions."),
         "inputSchema": {
             "type": "object",
             "properties": { "query": text("Words that the note would contain, in the language it was written in") },
@@ -153,7 +154,7 @@ fn call(db: &Database, scope: &Scope, params: &Value) -> AppResult<(String, Opti
         false => Err(AppError::Invalid("The person does not want this kind of thing to be remembered".into())),
     };
     match params["name"].as_str().unwrap_or_default() {
-        "search_memory" => Ok((found(&store::search(db, Some(scope), text("query"), 8)?), None)),
+        "search_memory" => Ok((found(&store::search(db, Some(scope), text("query"), 8)?, scope), None)),
         "remember" => {
             let wish = Remember::deserialize(arguments)?;
             let category = store::category(&wish.kind)?;
@@ -182,7 +183,7 @@ fn call(db: &Database, scope: &Scope, params: &Value) -> AppResult<(String, Opti
             };
             if !done.related.is_empty() {
                 answer.push_str(" These notes are about something similar. Give up any that is no longer true.\n");
-                answer.push_str(&found(&done.related));
+                answer.push_str(&found(&done.related, scope));
             }
             Ok((answer, change))
         }
@@ -195,7 +196,7 @@ fn call(db: &Database, scope: &Scope, params: &Value) -> AppResult<(String, Opti
     }
 }
 
-fn found(entries: &[store::Entry]) -> String {
+fn found(entries: &[store::Entry], scope: &Scope) -> String {
     if entries.is_empty() {
         return "Nothing about this is remembered.".into();
     }
@@ -204,7 +205,10 @@ fn found(entries: &[store::Entry]) -> String {
             "session" => format!("Session of {}, {}", entry.agent_name.as_deref().unwrap_or("an agent"), &entry.updated_at[..10]),
             _ => format!("[{}], {}", entry.short_id(), &entry.updated_at[..10]),
         };
-        format!("{} ({source})\n{}", entry.title, entry.content)
+        // Its own project goes without saying.
+        let elsewhere = entry.project_name.as_ref().filter(|_| entry.project_id.as_deref() != Some(scope.project_id));
+        let project = elsewhere.map(|name| format!(", project {name}")).unwrap_or_default();
+        format!("{} ({source}{project})\n{}", entry.title, entry.content)
     };
     entries.iter().map(show).collect::<Vec<_>>().join("\n\n")
 }

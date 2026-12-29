@@ -1,24 +1,27 @@
-import { useCallback, useState, type ReactNode } from "react";
-import { Button, Choice, FIELD } from "../../components/Controls";
-import { Sky } from "../../components/Island";
+import { FolderClosed, Pencil } from "lucide-react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Choice, NameField } from "../../components/Controls";
 import { Notice } from "../../components/Notice";
-import { Back, Empty, Top } from "../../components/Page";
 import { ProviderMark, PROVIDERS } from "../../components/ProviderMark";
 import { useLive } from "../../hooks/useLive";
 import { getProjectGit, getSettings, listAccounts, listProjects } from "../../services/backend";
 import { NEW_TASK, useDraft } from "../../store/drafts";
 import { useNavigation } from "../../store/navigation";
-import type { Account, Agent, AgentDraft, Effort, ExecutionMode, GitStatus, Provider } from "../../types";
+import type { Account, Agent, AgentDraft, Effort, ExecutionMode, GitStatus, Permissions, Provider } from "../../types";
 import { LimitRing, LimitText } from "../accounts/Limits";
 import { useAttachments } from "../attachments/useAttachments";
 import { EffortChoice, ModelChoice } from "../agents/ModelChoice";
-import { EFFORT_HINTS, useModels } from "../agents/models";
+import { useModels } from "../agents/models";
 import { Composer } from "./Composer";
+
+/** Where the last task was done, by the project's id. Empty is without a project. */
+const LAST_PROJECT = "crewisle.lastProject";
+const NO_PROJECT = "";
 
 interface Props {
   agents: Agent[];
-  /** The project it is begun from. */
-  from?: string;
+  /** Asks to write a task now, for a project if it was begun from one. */
+  summons?: { projectId?: string };
   busy: boolean;
   /** Why the last try failed. */
   problem?: ReactNode;
@@ -26,21 +29,26 @@ interface Props {
 }
 
 /** A task for a new agent: what it should do, and who does it where. */
-export function NewTask({ agents, from, busy, problem, onSubmit }: Props) {
+export function NewTask({ agents, summons, busy, problem, onSubmit }: Props) {
   const projects = useLive(listProjects, "projects:changed").data;
   const accounts = useLive(listAccounts, "accounts:changed").data;
-  const settings = useLive(getSettings).data;
-  const { open, openProject } = useNavigation();
+  const settings = useLive(getSettings, "settings:changed").data;
+  const openProject = useNavigation((navigation) => navigation.openProject);
   const [task, setTask] = useDraft(NEW_TASK);
   const [name, setName] = useState("");
-  const [projectId, setProjectId] = useState(from);
+  const [naming, setNaming] = useState(false);
+  const [projectId, setProjectId] = useState(() => localStorage.getItem(LAST_PROJECT) ?? NO_PROJECT);
   const [accountId, setAccountId] = useState<string>();
   const [mode, setMode] = useState<ExecutionMode>();
   const [chosenModel, setModel] = useState<string | null>();
   const [chosenEffort, setEffort] = useState<Effort | null>();
   const attachments = useAttachments();
 
-  const project = projects?.find((it) => it.id === projectId) ?? projects?.[0];
+  useEffect(() => {
+    if (summons?.projectId) setProjectId(summons.projectId);
+  }, [summons]);
+
+  const project = projects?.find((it) => it.id === projectId);
   const loadGit = useCallback(
     async () => (project ? { projectId: project.id, status: await getProjectGit(project.id) } : undefined),
     [project?.id],
@@ -48,42 +56,15 @@ export function NewTask({ agents, from, busy, problem, onSubmit }: Props) {
   const { data: loaded, error: gitError } = useLive(loadGit);
   // Until this project's own status is known, neither place to work can be offered.
   const git = loaded?.projectId === project?.id ? loaded?.status : undefined;
-  const usable = accounts?.filter((account) => project?.accountIds.includes(account.id)) ?? [];
+  const usable = accounts?.filter((account) => !project || project.accountIds.includes(account.id)) ?? [];
   const account = usable.find((it) => it.id === accountId) ?? usable.find((it) => it.isDefault) ?? usable[0];
   const provider = account?.provider ?? "claude";
   const models = useModels(provider, account?.id);
-
-  const back = from ? (
-    <Back to={projects?.find((it) => it.id === from)?.name ?? "Project"} onClick={() => openProject(from)} />
-  ) : (
-    <Back to="Agents" onClick={() => open("agents")} />
-  );
-  if (!projects || !accounts || !settings) return <Top>{back}</Top>;
-  if (!project || !account) {
-    return (
-      <>
-        <Top>{back}</Top>
-        <div className="mx-auto max-w-[860px] px-10 pt-5">
-          {project ? (
-            <Empty title={`No account works in ${project.name} yet`}>
-              Choose which accounts agents can use there. You can change it at any time.
-            </Empty>
-          ) : (
-            <Empty title="Add a project first">A project is a folder you work in. Agents only work in projects.</Empty>
-          )}
-          <div className="mt-2 flex px-1.5">
-            <Button primary onClick={() => (project ? openProject(project.id) : open("projects"))}>
-              {project ? `Open ${project.name}` : "Open Projects"}
-            </Button>
-          </div>
-        </div>
-      </>
-    );
-  }
+  if (!projects || !settings || !accounts?.length) return null;
 
   const canIsolate = git?.state === "repository" && git.hasCommits;
-  const here = agents.filter((agent) => agent.projectId === project.id);
-  const neighbors = here.filter((agent) => agent.executionMode === "shared" && agent.connected);
+  const here = agents.filter((agent) => (project ? agent.projectId === project.id : agent.ownFolder));
+  const neighbors = project ? here.filter((agent) => agent.executionMode === "shared" && agent.connected) : [];
   const [defaultModel, defaultEffort] =
     provider === "codex"
       ? [settings.defaultCodexModel, settings.defaultCodexEffort]
@@ -96,6 +77,11 @@ export function NewTask({ agents, from, busy, problem, onSubmit }: Props) {
     provider,
     here.map((agent) => agent.name),
   );
+  const called = name || suggested;
+  const useProject = (id: string) => {
+    setProjectId(id);
+    localStorage.setItem(LAST_PROJECT, id);
+  };
   const useAccount = (id: string) => {
     setAccountId(id);
     // The other tool has other models.
@@ -103,11 +89,12 @@ export function NewTask({ agents, from, busy, problem, onSubmit }: Props) {
     setModel(undefined);
     setEffort(undefined);
   };
-  const cannotStart = busy || !git;
+  const cannotStart = busy || !account || (!!project && !git);
   const start = (task: string) => {
+    if (!account) return;
     const draft = {
-      name: name.trim() || suggested,
-      projectId: project.id,
+      name: called,
+      projectId: project?.id ?? null,
       accountId: account.id,
       executionMode,
       model,
@@ -116,117 +103,130 @@ export function NewTask({ agents, from, busy, problem, onSubmit }: Props) {
     void attachments.send((files) => onSubmit(draft, task, files));
   };
 
-  return (
-    <div className="relative flex h-full flex-col">
-      <Sky />
-      <Top>{back}</Top>
-      <div className="relative min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-[860px] px-10 pt-6 pb-8">
-          <h1 className="mb-6 flex items-center gap-3 px-1.5 font-round text-[26px] font-semibold tracking-tight">
-            New task in
-            {projects.length > 1 ? (
-              <Choice
-                label="Project"
-                value={project.id}
-                options={projects.map(({ id, name }) => [id, name])}
-                onChange={setProjectId}
-              />
-            ) : (
-              ` ${project.name}`
-            )}
-          </h1>
-          {problem}
-          {gitError && <Notice>{gitError}</Notice>}
-          <dl className="divide-y divide-line border-y border-line">
-            <Detail label={<label htmlFor="agent-name">Name</label>}>
-              <input
-                id="agent-name"
-                maxLength={80}
-                placeholder={suggested}
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                className={`${FIELD} -my-1.5 w-72 placeholder:text-ink/70`}
-              />
-              {!name && task.trim() && <span className="ml-3 text-faint">Taken from the task</span>}
-            </Detail>
-            <Detail label="Account">
-              {account.limits.length > 0 ? (
-                <LimitText limits={account.limits} />
-              ) : (
-                "Its limits show here once an agent has got an answer."
-              )}
-            </Detail>
-            <Detail label="Model">
-              {models.hint(model) ?? "What the account uses by default. You can change it later."}
-            </Detail>
-            <Detail label="Effort">
-              {effort ? EFFORT_HINTS[effort] : "How hard it thinks. More uses up the limits faster."}
-            </Detail>
-            <Detail label="Works in">
-              {git ? explain(executionMode, git) : "Checking the folder…"}
-              {executionMode === "shared" && neighbors.length > 0 && (
-                <span className="block text-waiting">
-                  {neighbors.length === 1 ? `${neighbors[0]?.name} is` : `${neighbors.length} other agents are`} working
-                  in this folder too. Changes made at the same time can conflict.
-                </span>
-              )}
-            </Detail>
-          </dl>
-          <button
-            type="button"
-            disabled={cannotStart || attachments.files.length > 0 || !!task.trim()}
-            onClick={() => start("")}
-            className="mt-3.5 px-1.5 text-muted hover:text-ink disabled:invisible"
-          >
-            Or start without a task, and write in its terminal
+  const place = project ? (git ? explain(executionMode, git) : "Checking the folder…") : explainOwn(settings.permissions);
+  const below = (
+    <div className="flex items-start justify-between gap-8 px-[30px] pt-3 text-faint">
+      {project && !account ? (
+        <p className="text-waiting">
+          No account works in {project.name} yet.{" "}
+          <button type="button" onClick={() => openProject(project.id)} className="text-ink underline underline-offset-3">
+            Choose its accounts
           </button>
-        </div>
-      </div>
-      <div className="relative mx-auto w-full max-w-[860px] shrink-0 px-10 pt-3 pb-8">
-        <Composer
-          autoFocus
-          label="New task"
-          placeholder={`What should be done in ${project.name}?`}
-          text={task}
-          onText={setTask}
-          attachments={attachments}
-          action="Start agent"
-          disabled={cannotStart}
-          onSend={() => start(task.trim())}
+        </p>
+      ) : (
+        <p>
+          {place}
+          {executionMode === "shared" && neighbors.length > 0 && (
+            <span className="block text-waiting">
+              {neighbors.length === 1 ? `${neighbors[0]?.name} is` : `${neighbors.length} other agents are`} working in
+              this folder too. Changes made at the same time can conflict.
+            </span>
+          )}
+          {!!account?.limits.length && (
+            <span className="block">
+              Used in {account.name}: <LimitText limits={account.limits} />
+            </span>
+          )}
+        </p>
+      )}
+      {naming ? (
+        <NameField
+          label="Agent name"
+          initial={called}
+          onCancel={() => setNaming(false)}
+          onSubmit={(name) => {
+            setNaming(false);
+            setName(name);
+          }}
+        />
+      ) : task.trim() ? (
+        <button
+          type="button"
+          title="What the agent is called. Click to change it"
+          onClick={() => setNaming(true)}
+          className="flex max-w-64 shrink-0 items-center gap-1.5 hover:text-ink"
         >
-          <Choice
-            label="Account"
-            value={account.id}
-            options={usable.map((it) => [it.id, nameOf(it, usable)])}
-            shown={account.name}
-            before={<ProviderMark provider={provider} size={provider === "claude" ? 11 : 15} />}
-            after={<LimitRing limits={account.limits} />}
-            onChange={useAccount}
-          />
-          <ModelChoice key={provider} label="Model" models={models} value={model} onChange={setModel} />
-          <EffortChoice alone label="Effort" models={models} model={model} value={effort} onChange={setEffort} />
-          <Choice
-            label="Works in"
-            value={executionMode}
-            disabled={!canIsolate}
-            options={[
-              ["shared", "In the project folder"],
-              ["worktree", "In a separate worktree"],
-            ]}
-            onChange={setMode}
-          />
-        </Composer>
-      </div>
+          <span className="truncate">{called}</span>
+          <Pencil size={11} aria-hidden className="shrink-0" />
+        </button>
+      ) : (
+        <button
+          type="button"
+          disabled={cannotStart || attachments.files.length > 0}
+          onClick={() => start("")}
+          className="shrink-0 hover:text-ink disabled:invisible"
+        >
+          Or start without a task, and write in its terminal
+        </button>
+      )}
+    </div>
+  );
+  return (
+    <div className="pb-7">
+      {problem}
+      {gitError && <Notice>{gitError}</Notice>}
+      <Composer
+        slim
+        autoFocus
+        summons={summons}
+        label="New task"
+        placeholder={project ? `What should be done in ${project.name}?` : "What should be done?"}
+        text={task}
+        onText={setTask}
+        attachments={attachments}
+        action="Start agent"
+        disabled={cannotStart}
+        onSend={() => start(task.trim())}
+        more={
+          account && (
+            <>
+              <Choice
+                label="Account"
+                value={account.id}
+                options={usable.map((it) => [it.id, nameOf(it, usable)])}
+                shown={account.name}
+                before={<ProviderMark provider={provider} size={provider === "claude" ? 11 : 15} />}
+                after={<LimitRing limits={account.limits} />}
+                onChange={useAccount}
+              />
+              <ModelChoice key={provider} label="Model" models={models} value={model} onChange={setModel} />
+              <EffortChoice alone label="Effort" models={models} model={model} value={effort} onChange={setEffort} />
+              {canIsolate && (
+                <Choice
+                  label="Works in"
+                  value={executionMode}
+                  options={[
+                    ["shared", "In the project folder"],
+                    ["worktree", "In a separate worktree"],
+                  ]}
+                  shown={executionMode === "shared" ? "Folder" : "Worktree"}
+                  onChange={setMode}
+                />
+              )}
+            </>
+          )
+        }
+        below={below}
+      >
+        <Choice
+          strong
+          label="Project"
+          value={project?.id ?? NO_PROJECT}
+          options={[[NO_PROJECT, "No project"], ...projects.map(({ id, name }) => [id, name] as const)]}
+          before={<FolderClosed size={13} aria-hidden className="shrink-0" />}
+          onChange={useProject}
+        />
+      </Composer>
     </div>
   );
 }
 
-const Detail = ({ label, children }: { label: ReactNode; children: ReactNode }) => (
-  <div className="grid min-h-11 grid-cols-[7rem_minmax(0,1fr)] items-center gap-4 px-1.5 py-2.5">
-    <dt className="font-medium">{label}</dt>
-    <dd className="text-muted">{children}</dd>
-  </div>
-);
+const OWN = "Works in a new folder of its own";
+
+function explainOwn(permissions: Permissions) {
+  if (permissions === "destructive") return `${OWN}, and asks before it changes anything outside it.`;
+  return permissions === "ask" ? `${OWN}, and asks before each change.` : `${OWN}.`;
+}
 
 /** With whose account it is, where there are both kinds. */
 function nameOf({ name, provider }: Account, all: Account[]) {

@@ -15,7 +15,7 @@ use axum::{
 use serde_json::{json, Value};
 
 use super::{
-    live_tests::{begins_anew_and_goes_back, decision, has_tools, next_step, runtime_refuses_text, Sent, Step, World},
+    live_tests::{begins_anew_and_goes_back, decision, has_tools, next_step, runtime_refuses_text, sees_what_others_did, stays_in_its_own_folder, Sent, Step, World},
     *,
 };
 use crate::environment;
@@ -240,6 +240,18 @@ fn codex_asks_only_before_destructive_commands_by_default() {
     w.until_status(&id, Status::Completed);
     assert!(!w.project.join("node_modules").exists());
     assert_eq!(w.decisions(), [decision("rejected", "approvals"), decision("approved", "approvals")]);
+}
+
+#[test]
+#[ignore = "runs the real Codex"]
+fn codex_without_a_project_begins_at_once_and_stays_in_its_folder() {
+    stays_in_its_own_folder(&world(false), |_| "Plan.md".into());
+}
+
+#[test]
+#[ignore = "runs the real Codex"]
+fn codex_without_a_project_sees_what_others_did() {
+    sees_what_others_did(&world(true));
 }
 
 #[test]

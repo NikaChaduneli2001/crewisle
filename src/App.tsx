@@ -40,7 +40,7 @@ export function App() {
       if (!target) return;
       event.preventDefault();
       if (target !== "new task") open(target);
-      else if (!useNavigation.getState().newTask) openNewTask(useNavigation.getState().projectId);
+      else openNewTask(useNavigation.getState().projectId);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);

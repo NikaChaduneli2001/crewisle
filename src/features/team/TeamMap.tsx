@@ -2,7 +2,7 @@ import { MessageSquare } from "lucide-react";
 import type { Agent, Change, Message } from "../../types";
 import { Counts } from "../code/Counts";
 import { Doing, doneBy, Mark, nameOf, StatusDot } from "./members";
-import { LEAD, lineBetween, placesFor } from "./places";
+import { lineBetween, placesFor } from "./places";
 import { pairsOf } from "./talk";
 
 interface Props {
@@ -27,24 +27,23 @@ const GLOW: Partial<Record<Agent["status"], string>> = {
 /** Who is in the team, who talks with whom and how much, and where it is stuck. */
 export function TeamMap({ team, messages, changed, files, selected, onSelect, pair, onPair }: Props) {
   const [lead, ...helpers] = team;
-  const places = placesFor(helpers.length);
-  const at = new Map(team.map((agent, index) => [agent.id, index === 0 ? LEAD : places[index - 1]!]));
+  const { places, rows } = placesFor(helpers.length);
+  const at = new Map(team.map((agent, index) => [agent.id, places[index]!]));
   const lines = pairsOf(messages).flatMap(({ ids, messages }) => {
     const [a, b] = ids.map((id) => at.get(id));
     if (!a || !b) return []; // One of them is gone.
     const isOpen = !!pair && ids.every((id) => pair.includes(id));
-    return [{ ids, count: messages.length, isOpen, withLead: ids.includes(lead!.id), ...lineBetween(a, b) }];
+    return [{ ids, count: messages.length, isOpen, withLead: ids.includes(lead!.id), ...lineBetween(a, b, rows) }];
   });
-  const rows = Math.max(3, Math.ceil(helpers.length / 3) + 1);
   return (
     <div className="map min-h-0 flex-1 overflow-y-auto">
-      <div className="relative h-full" style={{ minHeight: rows * 118 }}>
+      <div className="relative h-full" style={{ minHeight: rows ? rows * 136 : 354 }}>
         {/* The places are in percent, and so are the lines. */}
         <svg aria-hidden viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 size-full" fill="none">
           {helpers.map((helper) => (
             <path
               key={helper.id}
-              d={lineBetween(LEAD, at.get(helper.id)!).path}
+              d={lineBetween(places[0]!, at.get(helper.id)!, rows).path}
               stroke="#ffffff26"
               strokeWidth="1.5"
               vectorEffect="non-scaling-stroke"

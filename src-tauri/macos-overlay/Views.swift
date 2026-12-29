@@ -177,7 +177,7 @@ private struct Header: View {
                     }
                     .buttonStyle(.plain).foregroundStyle(Color.muted).lineLimit(1).transition(.opacity)
                 } else {
-                    if let team = model.snapshot.onlyTeam {
+                    if let team = model.snapshot.onlyTeam, team.agents.count <= TeamDots.most {
                         TeamDots(agents: team.agents)
                     } else {
                         if waiting > 0 {
@@ -213,6 +213,8 @@ private struct Header: View {
 
 /// One for each of a team, the lead first, in the color of what it is at.
 private struct TeamDots: View {
+    /// There is room for no more beside a notch. A larger team is a number, like agents that are none.
+    static let most = 5
     let agents: [Agent]
 
     var body: some View {

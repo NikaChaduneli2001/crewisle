@@ -55,27 +55,29 @@ interface ChoiceProps<T extends string> {
   /** Goes before and after the text. */
   before?: ReactNode;
   after?: ReactNode;
+  /** It decides more than the others beside it. */
+  strong?: boolean;
   onChange: (value: T) => void;
 }
 
 /** The system's own menu, behind a pill that is as wide as what is chosen. */
 export function Choice<T extends string>(props: ChoiceProps<T>) {
-  const { label, value, options, groups = [], last, disabled, shown, before, after, onChange } = props;
+  const { label, value, options, groups = [], last, disabled, shown, before, after, strong, onChange } = props;
   const lists = [...groups].map(([heading, entries]) => [heading, [...entries]] as const);
   const first = [...options];
   const chosen = [...first, ...lists.flatMap(([, entries]) => entries)].find(([it]) => it === value);
   return (
     <span
-      className={`relative inline-flex h-[30px] max-w-72 min-w-0 items-center gap-[7px] rounded-full bg-white/7 px-3 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent ${
-        disabled ? "opacity-50" : "hover:bg-white/12"
-      }`}
+      className={`relative inline-flex h-[30px] max-w-72 min-w-0 items-center gap-[7px] rounded-full px-3 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent ${
+        strong ? "bg-accent/12 text-accent" : "bg-white/7"
+      } ${disabled ? "opacity-50" : strong ? "hover:bg-accent/20" : "hover:bg-white/12"}`}
     >
       {before}
       <span aria-hidden className="truncate">
         {shown ?? chosen?.[1]}
       </span>
       {after}
-      <ChevronsUpDown size={12} aria-hidden className="shrink-0 text-faint" />
+      <ChevronsUpDown size={12} aria-hidden className={`shrink-0 ${strong ? "" : "text-faint"}`} />
       <select
         aria-label={label}
         value={value}
@@ -174,7 +176,10 @@ export function NameField({ label, initial = "", placeholder, onSubmit, onCancel
       onChange={(event) => setValue(event.target.value)}
       onBlur={() => finish(true)}
       onKeyDown={(event) => {
-        if (event.key === "Enter") finish(true);
+        if (event.key === "Enter") {
+          event.preventDefault(); // It would also send the form that the name is a part of.
+          finish(true);
+        }
         if (event.key === "Escape") finish(false);
       }}
       className={`${FIELD} w-64 py-1 font-sans text-[13px] font-normal`}

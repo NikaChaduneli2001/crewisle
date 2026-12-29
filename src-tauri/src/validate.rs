@@ -16,6 +16,14 @@ pub fn name(raw: &str) -> AppResult<&str> {
     }
 }
 
+/// A name as a file or folder can have it.
+pub fn file_name(name: &str) -> String {
+    let safe: String = name.chars().map(|c| if c == '/' || c == ':' || c.is_control() { '-' } else { c }).collect();
+    let short: String = safe.trim().trim_start_matches('.').chars().take(60).collect();
+    let short = short.trim();
+    if short.is_empty() { "Unnamed".into() } else { short.into() }
+}
+
 /// A model as the tools take it with `--model`: an alias like `opus` or a full name. Whether it
 /// exists, and whether the account may use it, only the tool can say.
 pub fn model(model: Option<&str>) -> AppResult<()> {

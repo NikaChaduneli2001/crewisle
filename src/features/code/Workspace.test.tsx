@@ -100,6 +100,17 @@ test("the changes follow the agent's work", async () => {
   await screen.findByText("new.ts: old → new, split", {}, { timeout: 3000 });
 });
 
+test("what is pushed goes from the changes", async () => {
+  backend.changes = changes(change("new.ts", { kind: "added" }));
+  await openAgent();
+  await press(/^Changes/);
+  await screen.findByText("new.ts: old → new, split");
+  backend.changes = { ...changes(), pushed: true } as typeof backend.changes;
+  await act(() => emit("activity:appended"));
+  await screen.findByText("Everything is pushed", {}, { timeout: 3000 });
+  expect(screen.getByRole("button", { name: /^Changes/ }).textContent?.trim()).toBe("Changes");
+});
+
 test("what was there before the agent's first task is not called its own", async () => {
   backend.changes = { ...changes(change("mine.ts")), since: "commit" } as typeof backend.changes;
   await openAgent();

@@ -47,6 +47,8 @@ pub struct Simple {
     pub words: Vec<Word>,
     /// The files it empties to write what it prints into them, as with `>`.
     pub writes: Vec<Word>,
+    /// Those it adds that to, as with `>>`.
+    pub adds: Vec<Word>,
     /// Text that is fed to it with `<<`.
     input: String,
     /// It gets more arguments from what another program prints.
@@ -59,7 +61,7 @@ pub struct Simple {
 
 impl Simple {
     fn is_empty(&self) -> bool {
-        self.words.is_empty() && self.writes.is_empty()
+        self.words.is_empty() && self.writes.is_empty() && self.adds.is_empty()
     }
 
     pub fn program(&self) -> &str {
@@ -103,7 +105,7 @@ impl Variables {
 
     /// Fills in what is known in a command, and learns what it sets.
     fn follow(&mut self, simple: &mut Simple) {
-        for words in [&mut simple.words, &mut simple.writes] {
+        for words in [&mut simple.words, &mut simple.writes, &mut simple.adds] {
             *words = words.drain(..).flat_map(|word| self.fill(word)).collect();
         }
         let mut words = simple.words.iter().skip_while(|word| KEYWORDS.contains(&word.text.as_str())).peekable();
@@ -242,6 +244,7 @@ pub fn temporary_names(command: &str) -> Vec<String> {
 /// What becomes of the word after a `>` or a `<`.
 enum Target {
     Written,
+    Added,
     Input,
     Nothing,
 }
@@ -253,6 +256,7 @@ impl Simple {
         match target.take() {
             None => self.words.push(word),
             Some(Target::Written) => self.writes.push(word),
+            Some(Target::Added) => self.adds.push(word),
             Some(Target::Input) => self.input.push_str(&word.text),
             Some(Target::Nothing) => {}
         }
@@ -354,6 +358,7 @@ impl Reader {
                     target = match sign.as_str() {
                         _ if self.peek(0) == Some('(') => None, // A command in place of a file.
                         ">" | ">|" => Some(Target::Written),
+                        ">>" => Some(Target::Added),
                         "<<<" => Some(Target::Input),
                         _ => Some(Target::Nothing),
                     };

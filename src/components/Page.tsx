@@ -1,5 +1,6 @@
 import { ChevronLeft } from "lucide-react";
 import type { ReactNode } from "react";
+import { Sky } from "./Island";
 import { Notice } from "./Notice";
 
 interface TopProps {
@@ -26,10 +27,12 @@ interface PageProps {
   error?: string;
   /** Stays at the left while the rest is scrolled. */
   aside?: ReactNode;
+  /** Stays below the rest, as wide as it. */
+  footer?: ReactNode;
   children: ReactNode;
 }
 
-export function Page({ title, back, action, error, aside, children }: PageProps) {
+export function Page({ title, back, action, error, aside, footer, children }: PageProps) {
   const content = (
     <>
       {error && <Notice>{error}</Notice>}
@@ -37,7 +40,8 @@ export function Page({ title, back, action, error, aside, children }: PageProps)
     </>
   );
   return (
-    <div className="flex h-full flex-col">
+    <div className="relative flex h-full flex-col">
+      {footer && <Sky />}
       <Top action={action}>
         {back ?? (
           <h1 data-tauri-drag-region className="truncate font-round text-[16px] font-semibold">
@@ -45,7 +49,11 @@ export function Page({ title, back, action, error, aside, children }: PageProps)
           </h1>
         )}
       </Top>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div
+        className={`relative min-h-0 flex-1 overflow-y-auto ${
+          footer ? "[mask-image:linear-gradient(to_bottom,black_calc(100%-28px),transparent)]" : ""
+        }`}
+      >
         {aside ? (
           <div className="mx-auto grid max-w-[980px] grid-cols-[186px_minmax(0,1fr)] gap-10 px-10 pt-5 pb-14 wide:max-w-[1160px]">
             <div className="sticky top-5 self-start">{aside}</div>
@@ -55,6 +63,9 @@ export function Page({ title, back, action, error, aside, children }: PageProps)
           <div className="mx-auto max-w-[860px] px-10 pt-5 pb-14 wide:max-w-[1080px]">{content}</div>
         )}
       </div>
+      {footer && (
+        <div className="relative mx-auto w-full max-w-[860px] shrink-0 px-10 pt-3 wide:max-w-[1080px]">{footer}</div>
+      )}
     </div>
   );
 }

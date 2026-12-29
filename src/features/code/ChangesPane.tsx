@@ -10,6 +10,7 @@ import type { ChangesState } from "./useChanges";
 const NOTHING = {
   task: { title: "Nothing has changed since this task began", hint: "What the agent changes appears here while it works." },
   commit: { title: "Everything is committed", hint: "What changes from here on appears here." },
+  pushed: { title: "Everything is pushed", hint: "What changes from here on appears here." },
   branch: { title: "Nothing is on this branch yet", hint: "What the agent changes appears here while it works." },
 };
 
@@ -38,7 +39,7 @@ export function ChangesPane({ agentId, changes, layout, chosen, onChoose, onWhol
   }
   if (!known) return null;
   if (known.files.length === 0) {
-    const { title, hint } = NOTHING[since];
+    const { title, hint } = NOTHING[known.pushed ? "pushed" : since];
     return (
       <div className="px-4">
         <Empty title={title}>{hint}</Empty>

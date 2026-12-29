@@ -1,5 +1,6 @@
 //! What an agent may do without asking.
 
+mod outside;
 mod shell;
 
 use std::{
@@ -13,6 +14,7 @@ use std::{
 use regex::Regex;
 
 use crate::projects::git;
+pub use outside::{is_within, leaves};
 use shell::{Simple, Word};
 
 /// Folders that a tool makes again by itself, whatever project they are in.
@@ -100,9 +102,13 @@ struct Place {
 impl Place {
     fn enter(&mut self, simple: &Simple) {
         let stays = simple.program() == "cd" && !simple.nested;
-        let target = simple.words.get(1).filter(|word| stays && word.is_literal() && !word.text.starts_with('-'));
+        // Of what a shell looks up, only the home folder is known here.
+        let is_known = |word: &&Word| !word.expands && (!word.pattern || !word.text.contains(['*', '?', '[', '{']));
+        let target = simple.words.get(1).filter(is_known).filter(|word| stays && !word.text.starts_with('-'));
         self.folder = match (self.folder.take(), target) {
-            (Some(folder), Some(word)) => Some(folder.join(&word.text)),
+            (_, Some(word)) if word.pattern && word.text == "~" => env::home_dir(),
+            (_, Some(word)) if word.pattern && word.text.starts_with("~/") => env::home_dir().map(|home| home.join(&word.text[2..])),
+            (Some(folder), Some(word)) if !word.text.starts_with('~') => Some(folder.join(&word.text)),
             _ => None,
         };
     }

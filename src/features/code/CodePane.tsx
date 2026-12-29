@@ -1,10 +1,11 @@
-import { ChevronDown, ChevronRight, FileCode, Folder as FolderIcon, FolderOpen } from "lucide-react";
+import { ChevronDown, ChevronRight, Folder as FolderIcon, FolderOpen } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Empty } from "../../components/Page";
 import { useKept } from "../../hooks/useLive";
 import { listFiles } from "../../services/backend";
 import { useUnsaved } from "../../store/edits";
 import type { Change } from "../../types";
+import { iconOf } from "../results/kinds";
 import { KINDS, KindLetter, UnsavedDot } from "./Counts";
 import { FilePane } from "./FilePane";
 import { foldersAbove, nameOf, toTree, type Folder } from "./tree";
@@ -15,7 +16,7 @@ const MAX_FOUND = 200;
 const MAX_OPENED = 12;
 /** In pixels. A file has no chevron, and its icon is below that of a folder. */
 const [INDENT, STEP, CHEVRON] = [8, 12, 21];
-const TREE = "flex w-60 shrink-0 flex-col border-r border-line";
+export const TREE = "flex w-60 shrink-0 flex-col border-r border-line";
 
 interface Props {
   agentId: string;
@@ -83,7 +84,8 @@ interface TreeProps {
   onChoose: (path: string) => void;
 }
 
-function Tree({ paths, more, changed, unsaved, shown, onChoose }: TreeProps) {
+/** The files of a folder, of which one is chosen. */
+export function Tree({ paths, more, changed, unsaved, shown, onChoose }: TreeProps) {
   const [wanted, setWanted] = useState("");
   const [open, setOpen] = useState(
     () => new Set([...[...changed.keys()].slice(0, MAX_OPENED), ...unsaved].flatMap(foldersAbove)),
@@ -105,6 +107,7 @@ function Tree({ paths, more, changed, unsaved, shown, onChoose }: TreeProps) {
     });
   const file = (path: string, depth: number, label: string) => {
     const kind = changed.get(path)?.kind;
+    const Icon = iconOf(path);
     return (
       <button
         key={path}
@@ -117,7 +120,7 @@ function Tree({ paths, more, changed, unsaved, shown, onChoose }: TreeProps) {
           path === shown ? "bg-white/9" : "hover:bg-white/5"
         } ${kind ? KINDS[kind].tone : "text-muted"}`}
       >
-        <FileCode size={14} strokeWidth={1.8} aria-hidden className="shrink-0" />
+        <Icon size={14} strokeWidth={1.8} aria-hidden className="shrink-0" />
         <span className={`flex-1 truncate ${kind === "deleted" ? "line-through" : ""}`}>{label}</span>
         {unsaved.includes(path) && <UnsavedDot />}
         {kind && <KindLetter kind={kind} />}

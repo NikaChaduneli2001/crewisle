@@ -23,6 +23,8 @@ interface Props {
   tab: Tab;
   onTab: (tab: Tab) => void;
   changes: ChangesState;
+  /** What a task without a project has made, in place of changes and code. */
+  own?: { count: number; content: ReactNode };
   /** The file that was chosen, wherever that was. */
   chosen?: string;
   onChoose: (path: string) => void;
@@ -47,7 +49,7 @@ const FILLS = "min-h-0 min-w-0 flex-col";
 
 /** An agent's conversation, what it changed, and its code, of which one is shown. */
 export function Workspace(props: Props) {
-  const { agent, tab, onTab, changes, chosen, onChoose, waiting, rail, aside, children } = props;
+  const { agent, tab, onTab, changes, own, chosen, onChoose, waiting, rail, aside, children } = props;
   const [layout, setLayout] = useState<Layout>(() => (localStorage.getItem(LAYOUT) === "unified" ? "unified" : "split"));
   const hasShell = useShellShown(agent.id);
   const hasUnsaved = useUnsaved(agent.id).length > 0;
@@ -68,8 +70,8 @@ export function Workspace(props: Props) {
   // its last lines once more. So it is only beside the code.
   const toggleShell = useCallback(() => {
     showShells(agent.id, !isShellShown);
-    if (isTalking) onTab("changes");
-  }, [agent.id, isShellShown, isTalking, onTab]);
+    if (isTalking) onTab(own ? "code" : "changes");
+  }, [agent.id, isShellShown, isTalking, onTab, !own]);
 
   useCommand("j", toggleShell);
 
@@ -89,15 +91,24 @@ export function Workspace(props: Props) {
           onChange={onTab}
           options={[
             { value: "conversation", label: props.talk },
+            ...(own
+              ? []
+              : [
+                  {
+                    value: "changes" as const,
+                    label: <>Changes {known && <Counts added={known.added} removed={known.removed} />}</>,
+                  },
+                ]),
             {
-              value: "changes",
+              value: "code",
               label: (
                 <>
-                  Changes {known && <Counts added={known.added} removed={known.removed} />}
+                  {own ? "Files" : "Code"}
+                  {!!own?.count && <span className="text-faint tabular-nums">{own.count}</span>}
+                  {hasUnsaved && <UnsavedDot />}
                 </>
               ),
             },
-            { value: "code", label: <>Code {hasUnsaved && <UnsavedDot />}</> },
           ]}
         />
         {isTalking && props.choices}
@@ -174,7 +185,9 @@ export function Workspace(props: Props) {
           <div className={`col-span-full row-1 flex ${FILLS}`}>
             {changes.error && <Notice>{changes.error}</Notice>}
             <div className="flex min-h-0 flex-1 overflow-hidden rounded-2xl bg-[#090c13] ring-1 ring-white/8 ring-inset">
-              {tab === "changes" ? (
+              {own ? (
+                own.content
+              ) : tab === "changes" ? (
                 <ChangesPane
                   agentId={agent.id}
                   changes={changes}

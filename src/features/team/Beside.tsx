@@ -138,6 +138,7 @@ export function PairCard({ pair, team, messages, onClose }: PairProps) {
 }
 
 interface FilesProps {
+  title: "Changes" | "Files";
   team: Agent[];
   changed: Change[];
   /** How many there are, of which not all may be listed. */
@@ -147,13 +148,13 @@ interface FilesProps {
 }
 
 /** Which files the team has changed, and who was the last one at each. */
-export const ChangedFiles = ({ team, changed, count, files, onOpen }: FilesProps) => (
+export const ChangedFiles = ({ title, team, changed, count, files, onOpen }: FilesProps) => (
   <Card
-    label="Changes"
+    label={title}
     className="h-[30%] min-h-40 bg-[#090c13]"
     heading={
       <>
-        <h2 className="font-semibold">Changes</h2>
+        <h2 className="font-semibold">{title}</h2>
         <p className="flex-1 text-faint">{count === 1 ? "1 file" : `${count} files`}</p>
         {count > 0 && (
           <button
@@ -168,7 +169,7 @@ export const ChangedFiles = ({ team, changed, count, files, onOpen }: FilesProps
     }
   >
     <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
-      {count === 0 && <p className="px-2 py-1.5 text-muted">What the team changes appears here.</p>}
+      {count === 0 && <p className="px-2 py-1.5 text-muted">What the team {title === "Files" ? "makes" : "changes"} appears here.</p>}
       {changed.map((change) => {
         const by = team.find((agent) => agent.id === files[change.path]);
         return (

@@ -18,8 +18,10 @@ use crate::{
 /// has a say: the lead between two helpers, and otherwise the person.
 const HELPERS_TALK: i64 = 6;
 const LEAD_TALK: i64 = 12;
-/// The same for all agents of a team together, since the person's last word.
+/// The same for all agents of a team together, since the person's last word. A larger team has more
+/// to say, so there it is this many for each helper.
 const TEAM_TALK: i64 = 40;
+const EACH_TALKS: i64 = 10;
 const MAX_TEXT: usize = 12_000;
 /// As many of the latest as someone reads.
 const SHOWN: u32 = 500;
@@ -274,10 +276,13 @@ pub enum Talk {
 pub fn talk(db: &Database, lead_id: &str, one: &str, two: &str) -> AppResult<Talk> {
     let connection = db.lock()?;
     let start = last_word(&connection, lead_id)?;
-    let written = "SELECT count(*) FROM team_messages
+    let between = "FROM team_messages
                    WHERE lead_id = ?1 AND id > ?2 AND sender = 'agent' AND recipient = 'agent' AND kind != 'created'";
-    let all: i64 = connection.query_row(written, params![lead_id, start], |row| row.get(0))?;
-    if all >= TEAM_TALK {
+    let written = format!("SELECT count(*) {between}");
+    let in_team = format!("SELECT count(*), count(DISTINCT iif(sender_id = ?1, recipient_id, sender_id)) {between}");
+    let (all, helpers): (i64, i64) =
+        connection.query_row(&in_team, params![lead_id, start], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    if all >= TEAM_TALK.max(helpers * EACH_TALKS) {
         return Ok(Talk::Endless(all));
     }
     let with_lead = [one, two].contains(&lead_id);
@@ -515,10 +520,12 @@ pub fn files(db: &Database, lead_id: &str) -> AppResult<HashMap<String, String>>
     Ok(files.collect::<Result<_, _>>()?)
 }
 
-/// The account a helper runs on: one of the project's that is signed in, the lead's own first.
+/// The account a helper runs on: one of the project's that is signed in, the lead's own first. A task
+/// without a project can use each of them.
 pub fn account(db: &Database, project_id: &str, lead_account: &str, provider: &str) -> AppResult<Option<String>> {
-    let sql = "SELECT c.id FROM project_accounts p JOIN accounts c ON c.id = p.account_id
-               WHERE p.project_id = ?1 AND c.provider = ?3 AND (c.auth_status = 'signed_in' OR c.id = ?2)
+    let sql = "SELECT c.id FROM accounts c JOIN projects p ON p.id = ?1
+               WHERE (p.for_task OR EXISTS (SELECT 1 FROM project_accounts WHERE project_id = p.id AND account_id = c.id))
+                 AND c.provider = ?3 AND (c.auth_status = 'signed_in' OR c.id = ?2)
                ORDER BY c.id = ?2 DESC, c.is_default DESC, c.created_at LIMIT 1";
     Ok(db.lock()?.query_row(sql, [project_id, lead_account, provider], |row| row.get(0)).optional()?)
 }

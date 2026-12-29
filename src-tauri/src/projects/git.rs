@@ -95,6 +95,25 @@ pub fn is_untracked(path: &Path) -> bool {
     run(folder, &["--literal-pathspecs", "ls-files", "--", &name]).is_ok_and(|tracked| tracked.is_empty())
 }
 
+/// The newest commit of the checked out branch that a remote has and `start` does not contain, as
+/// after a push. This is what the repository remembers of its remotes; none of them is asked.
+/// Without a `start` there was no commit yet.
+pub fn pushed_since(path: &Path, start: Option<&str>) -> Option<String> {
+    let known: Vec<_> = start.into_iter().chain(["--remotes"]).collect();
+    let own = [&["rev-list", "--first-parent", "--parents", "HEAD", "--not"], &known[..]].concat();
+    let newest = match run(path, &own).ok()?.lines().last() {
+        Some(oldest) => oldest.split(' ').nth(1)?.to_owned(),
+        None => run(path, &["rev-parse", "HEAD"]).ok()?.trim().to_owned(),
+    };
+    let was_there = |start| newest == start || run(path, &["merge-base", "--is-ancestor", &newest, start]).is_ok();
+    (!start.is_some_and(was_there)).then_some(newest)
+}
+
+/// The tree with nothing in it.
+pub fn empty_tree(path: &Path) -> Result<String, String> {
+    Ok(run(path, &["hash-object", "-t", "tree", "--stdin"])?.trim().to_owned())
+}
+
 /// Runs Git in `path` and returns what it printed, or its first line of complaint.
 pub fn run(path: &Path, arguments: &[&str]) -> Result<String, String> {
     let mut command = command(path)?;

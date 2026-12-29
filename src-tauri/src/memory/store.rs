@@ -115,7 +115,7 @@ impl Entry {
     }
 }
 
-const SELECT: &str = "SELECT m.id, m.layer, m.project_id, p.name AS project_name, m.agent_id, a.name AS agent_name,
+const SELECT: &str = "SELECT m.id, m.layer, m.project_id, iif(p.for_task, NULL, p.name) AS project_name, m.agent_id, a.name AS agent_name,
         m.category, m.title, m.content, m.said, m.origin, m.confidence, m.status,
         1 + (SELECT count(*) FROM memory_updates WHERE memory_id = m.id AND action = 'observed') AS seen,
         learner.name AS learned_by, m.created_at, m.updated_at
@@ -179,6 +179,8 @@ pub struct Scope<'a> {
     pub project_id: &'a str,
     pub agent_id: &'a str,
     pub session_id: &'a str,
+    /// It belongs to no project, and finds what is known about any of them.
+    pub sees_all: bool,
 }
 
 pub fn visible(db: &Database, scope: &Scope) -> AppResult<Vec<Entry>> {
@@ -210,7 +212,7 @@ pub fn recent_sessions(db: &Database, scope: &Scope, own: bool, limit: u32) -> A
 }
 
 /// Notes and sessions that contain at least one of the words, best match first. An agent
-/// finds only what it may know, sessions of its whole project included.
+/// finds only what it may know, sessions of its whole project included, or everything if it `sees_all`.
 pub fn search(db: &Database, scope: Option<&Scope>, text: &str, limit: usize) -> AppResult<Vec<Entry>> {
     let wanted = words(text);
     let entries = {
@@ -219,10 +221,10 @@ pub fn search(db: &Database, scope: Option<&Scope>, text: &str, limit: usize) ->
             Some(scope) => query(
                 &connection,
                 &format!(
-                    "WHERE m.status = 'active' AND ({VISIBLE} OR (m.layer = 'session' AND m.project_id = ?1))
+                    "WHERE m.status = 'active' AND (?3 OR {VISIBLE} OR (m.layer = 'session' AND m.project_id = ?1))
                      ORDER BY m.updated_at DESC"
                 ),
-                [scope.project_id, scope.agent_id],
+                params![scope.project_id, scope.agent_id, scope.sees_all],
             )?,
             None => query(&connection, "WHERE m.status != 'dismissed' ORDER BY m.updated_at DESC", [])?,
         }

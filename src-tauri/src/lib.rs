@@ -84,6 +84,14 @@ impl DataDir {
         self.0.join("accounts")
     }
 
+    /// Where tasks that belong to no project get their folders. The person is to find these, so they
+    /// are in the home folder and not with the data, unless that was put somewhere else.
+    fn tasks(&self) -> PathBuf {
+        env::home_dir()
+            .filter(|home| Self::below(home).0 == self.0)
+            .map_or_else(|| self.0.join("tasks"), |home| home.join("Crewisle"))
+    }
+
     fn worktrees(&self) -> PathBuf {
         self.0.join("worktrees")
     }
@@ -206,6 +214,12 @@ pub fn run() {
             changes::get_agent_git,
             changes::list_changes,
             changes::list_files,
+            changes::made::export_made,
+            changes::made::list_made,
+            changes::made::open_link,
+            changes::made::open_made,
+            changes::made::read_made,
+            changes::made::show_made,
             changes::note_unsaved,
             changes::read_file,
             changes::save_file,
@@ -226,6 +240,7 @@ pub fn run() {
             projects::add_project,
             projects::get_project_git,
             projects::list_projects,
+            projects::make_project,
             projects::remove_project,
             projects::rename_project,
             projects::set_project_accounts,
@@ -391,6 +406,13 @@ mod tests {
         assert_eq!(warning(0, 0, 1).unwrap(), "What you changed in 1 file is not saved and will be lost.");
         let both = warning(1, 0, 2).unwrap();
         assert!(both.starts_with("What you changed in 2 files") && both.contains("1 agent is"));
+    }
+
+    #[test]
+    fn tasks_without_a_project_are_where_the_person_finds_them() {
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(DataDir::below(&home).tasks(), home.join("Crewisle"));
+        assert_eq!(DataDir("/elsewhere".into()).tasks(), std::path::Path::new("/elsewhere/tasks"));
     }
 
     #[test]

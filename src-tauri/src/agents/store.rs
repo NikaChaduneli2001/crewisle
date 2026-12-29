@@ -1,6 +1,9 @@
 //! What the database knows about agents, their sessions, tasks and approvals.
 
-use std::path::PathBuf;
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
 
 use rusqlite::{params, OptionalExtension, Row};
 use serde::Serialize;
@@ -57,9 +60,12 @@ pub struct Agent {
     pub id: String,
     pub name: String,
     pub project_id: String,
-    pub project_name: String,
+    /// Nothing for a task that belongs to no project.
+    pub project_name: Option<String>,
     #[serde(skip)]
     pub project_path: PathBuf,
+    /// The folder that was made for such a task alone, the way people write it.
+    pub own_folder: Option<String>,
     pub account_id: String,
     pub account_name: String,
     /// Whose tool it runs, which is up to the account.
@@ -105,7 +111,7 @@ pub struct Agent {
     pub waiting_since: Option<String>,
 }
 
-const SELECT: &str = "SELECT a.id, a.name, a.project_id, p.name, p.path, a.account_id, c.name, c.config_dir,
+const SELECT: &str = "SELECT a.id, a.name, a.project_id, iif(p.for_task, NULL, p.name), p.path, a.account_id, c.name, c.config_dir,
            a.execution_mode, a.worktree_path, a.branch, a.status, a.activity,
            (SELECT title FROM tasks t
             WHERE agent_id = a.id AND NOT EXISTS (
@@ -117,8 +123,14 @@ const SELECT: &str = "SELECT a.id, a.name, a.project_id, p.name, p.path, a.accou
            a.model, a.model_in_use, a.effort, a.effort_in_use,
            (SELECT model FROM agent_sessions
             WHERE agent_id = a.id AND conversation_id IS NOT NULL ORDER BY started_at DESC LIMIT 1),
-           c.provider, a.lead_id, a.purpose
+           c.provider, a.lead_id, a.purpose, p.for_task
     FROM agents a JOIN projects p ON p.id = a.project_id JOIN accounts c ON c.id = a.account_id";
+
+/// A path with `~` in place of the home folder.
+fn from_home(path: &Path) -> String {
+    let inside = env::home_dir().and_then(|home| Some(format!("~/{}", path.strip_prefix(home).ok()?.display())));
+    inside.unwrap_or_else(|| path.display().to_string())
+}
 
 fn from_row(row: &Row) -> rusqlite::Result<Agent> {
     let path = |index| row.get::<_, String>(index).map(PathBuf::from);
@@ -149,6 +161,7 @@ fn from_row(row: &Row) -> rusqlite::Result<Agent> {
         provider: Provider::parse(&row.get::<_, String>(21)?),
         lead_id: row.get(22)?,
         purpose: row.get(23)?,
+        own_folder: if row.get(24)? { Some(from_home(&path(4)?)) } else { None },
         connected: false,
         choice_waits: false,
         retrying: false,
@@ -399,7 +412,7 @@ pub struct Decision {
     id: String,
     agent_id: String,
     agent_name: String,
-    project_name: String,
+    project_name: Option<String>,
     title: String,
     detail: String,
     /// `approved`, `rejected`, or `expired` when the agent went on or ended before an answer.
@@ -413,7 +426,7 @@ pub struct Decision {
 pub fn decisions(db: &Database, limit: u32, project_id: Option<&str>, agent_id: Option<&str>) -> AppResult<Vec<Decision>> {
     let connection = db.lock()?;
     let mut statement = connection.prepare(
-        "SELECT r.id, r.agent_id, a.name, p.name, ifnull(r.request ->> 'title', r.tool_name), ifnull(r.request ->> 'detail', ''),
+        "SELECT r.id, r.agent_id, a.name, iif(p.for_task, NULL, p.name), ifnull(r.request ->> 'title', r.tool_name), ifnull(r.request ->> 'detail', ''),
                 r.status, r.decided_via, r.created_at, r.decided_at
          FROM approvals r JOIN agents a ON a.id = r.agent_id JOIN projects p ON p.id = a.project_id
          WHERE r.status != 'pending' AND (?2 IS NULL OR a.project_id = ?2) AND (?3 IS NULL OR a.id = ?3)

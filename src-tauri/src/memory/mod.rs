@@ -98,7 +98,7 @@ pub fn forget_memory(app: AppHandle, db: State<'_, Db>, project_id: Option<Strin
 /// What an agent would be told if it began a new conversation now.
 #[tauri::command(async)]
 pub fn preview_memory(db: State<'_, Db>, project_id: String, agent_id: String) -> AppResult<Option<String>> {
-    context::full(&db, &Scope { project_id: &project_id, agent_id: &agent_id, session_id: "" })
+    context::full(&db, &Scope { project_id: &project_id, agent_id: &agent_id, session_id: "", sees_all: false })
 }
 
 #[tauri::command(async)]

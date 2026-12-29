@@ -32,15 +32,21 @@ interface Scope {
   name: string;
   projectId?: string;
   agent?: Agent;
+  /** It has no project, so what would be known about that is the agent's too. */
+  alone?: boolean;
 }
 
 const YOU: Scope = { layer: "global", name: "You" };
 const key = (scope: Scope) => scope.agent?.id ?? scope.projectId ?? "you";
 
 const belongs = (entry: MemoryEntry, scope: Scope) =>
-  entry.layer === scope.layer &&
-  (scope.layer !== "project" || entry.projectId === scope.projectId) &&
-  (scope.layer !== "agent" || entry.agentId === scope.agent?.id);
+  (scope.alone && entry.layer === "project" && entry.projectId === scope.projectId) ||
+  (entry.layer === scope.layer &&
+    (scope.layer !== "project" || entry.projectId === scope.projectId) &&
+    (scope.layer !== "agent" || entry.agentId === scope.agent?.id));
+
+const kindsOf = ({ layer, alone }: Scope): Record<string, string> =>
+  alone ? { ...CATEGORIES.project, ...CATEGORIES.agent } : CATEGORIES[layer];
 
 export function MemoryPage() {
   const memory = useLive(listMemory, "memory:changed");
@@ -51,14 +57,19 @@ export function MemoryPage() {
   const [chosen, setChosen] = useState("you");
   const [text, setText] = useState("");
 
+  const scopeOf = (agent: Agent): Scope => ({ layer: "agent", name: agent.name, projectId: agent.projectId, agent });
   const scopes: Scope[] = [
     YOU,
     ...(projects.data ?? []).flatMap((project): Scope[] => [
       { layer: "project", name: project.name, projectId: project.id },
-      ...(agents.data ?? [])
-        .filter((agent) => agent.projectId === project.id)
-        .map((agent): Scope => ({ layer: "agent", name: agent.name, projectId: project.id, agent })),
+      ...(agents.data ?? []).filter((agent) => agent.projectId === project.id).map(scopeOf),
     ]),
+    ...(agents.data ?? [])
+      .filter((agent) => agent.ownFolder && !agent.leadId)
+      .flatMap((lead) => [
+        { ...scopeOf(lead), alone: true },
+        ...agents.data!.filter((agent) => agent.leadId === lead.id).map(scopeOf),
+      ]),
   ];
   const scope = scopes.find((it) => key(it) === chosen) ?? YOU;
 
@@ -71,7 +82,9 @@ export function MemoryPage() {
     }[scope.layer];
     const title = scope.layer === "global" ? "Forget everything about you?" : `Forget everything about ${scope.name}?`;
     if (await confirm(what, { title, kind: "warning", okLabel: "Forget" })) {
-      await run(() => forgetMemory(scope.agent ? { agentId: scope.agent.id } : { projectId: scope.projectId }));
+      await run(() =>
+        forgetMemory(scope.agent && !scope.alone ? { agentId: scope.agent.id } : { projectId: scope.projectId }),
+      );
     }
   };
 
@@ -119,7 +132,7 @@ export function MemoryPage() {
               return {
                 id: key(it),
                 name: it.name,
-                inner: !!it.agent,
+                inner: !!it.agent && !it.alone,
                 note: !!count && <span className="text-faint tabular-nums">{count}</span>,
               };
             })}
@@ -179,7 +192,7 @@ const EMPTY: Record<Layer, string> = {
 function ScopeView({ scope, entries, ...acting }: { scope: Scope; entries: MemoryEntry[] } & Acting) {
   const { run, busy } = acting;
   const [adding, setAdding] = useState(false);
-  const kinds: Record<string, string> = CATEGORIES[scope.layer];
+  const kinds = kindsOf(scope);
   const guesses = entries.filter((entry) => entry.status === "suggested");
   const active = entries.filter((entry) => entry.status === "active");
   const old = entries.filter((entry) => entry.status === "superseded");
@@ -198,7 +211,8 @@ function ScopeView({ scope, entries, ...acting }: { scope: Scope; entries: Memor
               busy={busy}
               onCancel={() => setAdding(false)}
               onSubmit={async (note) => {
-                const place = { projectId: scope.projectId, agentId: scope.agent?.id };
+                const isAboutPlace = scope.alone && note.category in CATEGORIES.project;
+                const place = { projectId: scope.projectId, agentId: isAboutPlace ? undefined : scope.agent?.id };
                 if (await run(() => addMemory({ ...note, ...place }))) setAdding(false);
               }}
             />

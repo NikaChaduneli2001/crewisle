@@ -10,7 +10,7 @@ use std::{
 };
 
 use super::store::{self, Entry, Layer, CATEGORIES};
-use crate::{database::Database, error::AppResult};
+use crate::{database::Database, error::AppResult, validate};
 
 /// Starts every file, and tells the files of Crewisle from anything put next to them.
 const MARK: &str = "<!-- Written by Crewisle from its memory. Change it in the app: edits here are replaced. -->";
@@ -68,7 +68,7 @@ struct Folders {
     agents: Named,
 }
 
-/// A folder for each project and a file for each agent, called what they are called. Where
+/// A folder for each project, or task without one, and a file for each agent, called what they are called. Where
 /// two would get the same path, the later one also gets a part of its id.
 fn folders(db: &Database) -> AppResult<Folders> {
     let connection = db.lock()?;
@@ -79,7 +79,7 @@ fn folders(db: &Database) -> AppResult<Folders> {
     };
     let mut taken = std::collections::HashSet::new();
     let mut free = |folder: &Path, name: &str, id: &str, ending: &str| {
-        let name = file_name(name);
+        let name = validate::file_name(name);
         let path = folder.join(format!("{name}{ending}"));
         if taken.insert(path.to_string_lossy().to_lowercase()) {
             return path;
@@ -87,8 +87,8 @@ fn folders(db: &Database) -> AppResult<Folders> {
         folder.join(format!("{name} {}{ending}", id.get(..8).unwrap_or(id)))
     };
     let mut projects = Named::new();
-    for (id, name, _) in read("SELECT id, name, '' FROM projects ORDER BY created_at, id")? {
-        let path = free(Path::new("Projects"), &name, &id, "");
+    for (id, name, kind) in read("SELECT id, name, iif(for_task, 'Tasks', 'Projects') FROM projects ORDER BY created_at, id")? {
+        let path = free(Path::new(&kind), &name, &id, "");
         projects.insert(id, (name, path));
     }
     let mut agents = Named::new();
@@ -97,13 +97,6 @@ fn folders(db: &Database) -> AppResult<Folders> {
         agents.insert(id, (name, path));
     }
     Ok(Folders { projects, agents })
-}
-
-fn file_name(name: &str) -> String {
-    let safe: String = name.chars().map(|c| if c == '/' || c == ':' || c.is_control() { '-' } else { c }).collect();
-    let safe = safe.trim().trim_start_matches('.');
-    let short: String = safe.chars().take(60).collect();
-    if short.is_empty() { "Unnamed".into() } else { short }
 }
 
 /// Makes the files in `root` say what the memory says.

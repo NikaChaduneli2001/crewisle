@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { agent, message } from "../../test/backend";
-import { lineBetween, LEAD, placesFor } from "./places";
+import { lineBetween, placesFor } from "./places";
 import { addressed, recipientsOf } from "./recipients";
 import { asksInTerminal, openQuestions, pairsOf, shown, threadsOf } from "./talk";
 
@@ -80,14 +80,24 @@ test("who writes with whom is counted once for both directions", () => {
 });
 
 test("nobody on the map covers another one, however many there are", () => {
-  for (const count of [1, 2, 3, 4, 5, 8, 12]) {
-    const places = [LEAD, ...placesFor(count)];
+  for (let count = 1; count <= 20; count++) {
+    const { places, rows } = placesFor(count);
     expect(places).toHaveLength(count + 1);
-    // As wide as 30 percent, and in rows of their own above each other.
-    const covered = places.some((a, i) => places.some((b, j) => i < j && Math.abs(a.x - b.x) < 30 && Math.abs(a.y - b.y) < 10));
+    // Each is as wide as 30 percent and 98 pixels high.
+    const height = (98 / (rows ? rows * 136 : 354)) * 100;
+    const covered = places.some((a, i) => places.some((b, j) => i < j && Math.abs(a.x - b.x) < 30 && Math.abs(a.y - b.y) < height));
     expect(covered, `${count}`).toBe(false);
+    if (!rows) continue;
+    // Nor does the number of messages between any two.
+    for (const [i, a] of places.entries()) {
+      for (const b of places.slice(i + 1)) {
+        const { middle } = lineBetween(a, b, rows);
+        const hidden = places.some((it) => Math.abs(it.x - middle.x) < 15 && Math.abs(it.y - middle.y) < height / 2 + 1);
+        expect(hidden, `${count}: ${JSON.stringify([a, b, middle])}`).toBe(false);
+      }
+    }
   }
-  expect(lineBetween(LEAD, { x: 20, y: 55 }).middle).toEqual({ x: 35, y: 35 });
+  expect(lineBetween({ x: 50, y: 15 }, { x: 20, y: 55 }).middle).toEqual({ x: 35, y: 35 });
 });
 
 test("a name at the beginning says whom a message is for", () => {

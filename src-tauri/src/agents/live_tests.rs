@@ -66,6 +66,8 @@ async fn messages(State(sent): State<Sent>, Json(body): Json<Value>) -> Response
             Step::Edit(path, text) => ("Write", json!({ "file_path": path, "content": text })),
             Step::Crew("create_helper", input) => ("mcp__crewisle__create_helper", input),
             Step::Crew("message_agent", input) => ("mcp__crewisle__message_agent", input),
+            Step::Crew("see_all_work", input) => ("mcp__crewisle__see_all_work", input),
+            Step::Crew("look_at_agent", input) => ("mcp__crewisle__look_at_agent", input),
             Step::Crew(_, input) => ("mcp__crewisle__ask_person", input),
             Step::Agent(what, task) => {
                 let input = json!({ "description": what, "prompt": task, "subagent_type": "general-purpose", "run_in_background": true });
@@ -279,10 +281,18 @@ impl World {
     }
 
     pub fn agent_in(&self, project_id: &str, account_id: &str, execution_mode: ExecutionMode) -> String {
-        let (project_id, account_id) = (project_id.to_owned(), account_id.to_owned());
+        let (project_id, account_id) = (Some(project_id.to_owned()), account_id.to_owned());
         let name = format!("Agent {account_id}");
         let draft = Draft { name, project_id, account_id, execution_mode, model: None, effort: None };
         create(&self.db, &self.data_dir, &draft).unwrap().id
+    }
+
+    /// One without a project, and the folder it got.
+    pub fn agent_alone(&self) -> (String, PathBuf) {
+        let (name, account_id, execution_mode) = ("Nika's plan".into(), "a1".into(), ExecutionMode::Shared);
+        let draft = Draft { name, project_id: None, account_id, execution_mode, model: None, effort: None };
+        let agent = create(&self.db, &self.data_dir, &draft).unwrap();
+        (agent.id.clone(), runtime::folder(&agent).unwrap())
     }
 
     /// Gives an agent an instruction and returns what the tool then sent first.
@@ -858,6 +868,54 @@ fn a_connection_that_stays_lost_is_given_up_after_twenty_tries() {
     let count = |kind: &str| events.iter().filter(|event| event.starts_with(kind)).count();
     assert_eq!((count("agent.retrying"), count("agent.retried"), count("agent.error")), (20, 20, 1), "{events:#?}");
     assert!(w.get(&id).activity.unwrap().starts_with("Gave up after 20 tries"));
+}
+
+/// Has one without a project write a file in its folder and one outside of it.
+pub(super) fn stays_in_its_own_folder(w: &World, inside: impl Fn(&Path) -> String) {
+    const OUTSIDE: &str = "/Users/Shared/crewisle-test.md";
+    settings::update(&w.db, json!({ "permissions": "destructive" }).as_object().unwrap().clone()).unwrap();
+    let (id, folder) = w.agent_alone();
+    let steps = vec![Step::Edit(inside(&folder), "# Plan"), Step::Edit(OUTSIDE.into(), "x"), Step::Run(format!("echo x >> {OUTSIDE}"))];
+    w.assign(&id, &script(steps));
+    let request = w.request(&id);
+    assert!(fs::read_to_string(folder.join("Plan.md")).unwrap().starts_with("# Plan"), "nobody was asked about the folder or that");
+    assert_eq!(request.title, format!("Write {OUTSIDE}"));
+    w.runtime.decide(&request.id, false, Via::App).unwrap();
+    w.until(&id, "it asks again", || w.runtime.approvals().iter().any(|it| it.title == "Change something outside its folder"));
+    w.runtime.decide(&w.request(&id).id, false, Via::App).unwrap();
+    w.until_status(&id, Status::Completed);
+    assert!(!Path::new(OUTSIDE).exists());
+    let told = w.sent.lock().unwrap().iter().find(|body| has_tools(body)).unwrap().to_string();
+    assert!(told.contains("# Your folder"), "{told}");
+}
+
+#[test]
+#[ignore = "runs the real Claude Code"]
+fn a_task_without_a_project_begins_at_once_and_stays_in_its_folder() {
+    stays_in_its_own_folder(&world(false), |folder| folder.join("Plan.md").display().to_string());
+}
+
+/// Has one without a project look at what another agent did, which nobody is asked about.
+pub(super) fn sees_what_others_did(w: &World) {
+    let other = w.agent("a2", ExecutionMode::Shared);
+    w.assign(&other, "Tell me how the login works");
+    w.until_status(&other, Status::Completed);
+    let (id, _) = w.agent_alone();
+    let looks = [("see_all_work", json!({})), ("look_at_agent", json!({ "agent": "agent a2" }))];
+    w.assign(&id, &script(looks.map(|(tool, input)| Step::Crew(tool, input)).into()));
+    w.until_status(&id, Status::Completed);
+    let sent = w.sent.lock().unwrap();
+    let told = sent.iter().rev().find(|body| has_tools(body)).unwrap().to_string();
+    let parts = ["# Finished today: 1", "Agent a2 · project P: Tell me how the login works", "# The last 2 messages", "**To it, ", "**It said, "];
+    for part in parts {
+        assert!(told.contains(part), "{part} is not in {told}");
+    }
+}
+
+#[test]
+#[ignore = "runs the real Claude Code"]
+fn one_without_a_project_sees_what_others_did() {
+    sees_what_others_did(&world(true));
 }
 
 #[test]

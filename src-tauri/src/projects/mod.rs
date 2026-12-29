@@ -1,4 +1,5 @@
 pub mod git;
+pub mod own_folder;
 pub mod worktree;
 
 use std::{
@@ -16,7 +17,7 @@ use crate::{
     activity,
     database::{now, Database, Db},
     error::{AppError, AppResult},
-    events::{announce, ACCOUNTS_CHANGED, MEMORY_CHANGED, PROJECTS_CHANGED},
+    events::{announce, ACCOUNTS_CHANGED, AGENTS_CHANGED, MEMORY_CHANGED, PROJECTS_CHANGED},
     validate,
 };
 
@@ -48,6 +49,7 @@ fn list(db: &Database) -> AppResult<Vec<Project>> {
         "SELECT p.id, p.name, p.path, p.created_at, count(a.id),
                 count(a.id) FILTER (WHERE a.status IN ('starting', 'running', 'waiting_approval', 'waiting_input'))
          FROM projects p LEFT JOIN agents a ON a.project_id = p.id
+         WHERE NOT p.for_task
          GROUP BY p.id ORDER BY p.name COLLATE NOCASE, p.id",
     )?;
     let projects = statement.query_map([], |row| {
@@ -74,7 +76,8 @@ fn gone() -> AppError {
 }
 
 /// Registers a folder. Nothing is written to it. The default account, if there is one, is
-/// assigned so that the project can be used right away.
+/// assigned so that the project can be used right away. One that was made for a task becomes a
+/// project with that task.
 fn add(db: &Database, path: &Path) -> AppResult<Project> {
     let path = fs::canonicalize(path)?;
     if !path.is_dir() {
@@ -82,14 +85,19 @@ fn add(db: &Database, path: &Path) -> AppResult<Project> {
     }
     let text = path.to_str().ok_or_else(|| AppError::Invalid("This folder's path is not valid text".into()))?;
     let name = path.file_name().map_or(text.into(), |name| name.to_string_lossy());
+    let existing: Option<(String, String)> = db
+        .lock()?
+        .query_row("SELECT id, name FROM projects WHERE path = ?1", [text], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    if let Some((id, name)) = existing {
+        if own_folder::make_project(db, &id)? {
+            return get(db, &id);
+        }
+        return Err(AppError::Invalid(format!("This folder is already the project {name}")));
+    }
     let id = Uuid::new_v4().to_string();
     {
         let mut connection = db.lock()?;
-        let existing: Option<String> =
-            connection.query_row("SELECT name FROM projects WHERE path = ?1", [text], |row| row.get(0)).optional()?;
-        if let Some(existing) = existing {
-            return Err(AppError::Invalid(format!("This folder is already the project {existing}")));
-        }
         let transaction = connection.transaction()?;
         transaction.execute(
             "INSERT INTO projects (id, name, path, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
@@ -150,10 +158,23 @@ pub fn get_project_git(db: State<'_, Db>, id: String) -> AppResult<git::GitStatu
 #[tauri::command(async)]
 pub fn add_project(app: AppHandle, db: State<'_, Db>, path: PathBuf) -> AppResult<Project> {
     let project = add(&db, &path)?;
-    announce(&app, PROJECTS_CHANGED, ());
-    announce(&app, ACCOUNTS_CHANGED, ());
-    activity::publish(&app, "project.added", &format!("Added project {}", project.name), Some(&project.id))?;
+    announce_added(&app, &project)?;
     Ok(project)
+}
+
+fn announce_added(app: &AppHandle, project: &Project) -> AppResult<()> {
+    // Agents may have worked there already.
+    for event in [PROJECTS_CHANGED, ACCOUNTS_CHANGED, AGENTS_CHANGED, MEMORY_CHANGED] {
+        announce(app, event, ());
+    }
+    activity::publish(app, "project.added", &format!("Added project {}", project.name), Some(&project.id))
+}
+
+/// Makes a project of the folder that a task without one works in.
+#[tauri::command(async)]
+pub fn make_project(app: AppHandle, db: State<'_, Db>, id: String) -> AppResult<()> {
+    own_folder::make_project(&db, &id)?;
+    announce_added(&app, &get(&db, &id)?)
 }
 
 #[tauri::command(async)]

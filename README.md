@@ -1,6 +1,6 @@
 <h1 align="center"><img src="docs/banner.png" alt="Crewisle" width="100%"></h1>
 
-Crewisle is a Mac app that runs several Claude Code and Codex agents at once. Each agent has its own real terminal, works in one of your projects and uses the account you choose. An island at the top of the screen shows what they are doing, and asks you when one of them needs a decision.
+Crewisle is a Mac app that runs several Claude Code and Codex agents at once. Each agent has its own real terminal, works in one of your projects or in a folder of its own, and uses the account you choose. An island at the top of the screen shows what they are doing, and asks you when one of them needs a decision.
 
 **Contents:** [What it does](#what-it-does) · [Requirements](#requirements) · [Install](#install) · [First start](#first-start) · [Update](#update) · [Uninstall](#uninstall) · [Troubleshooting](#troubleshooting) · [How it works](#how-it-works) · [Develop](#develop)
 
@@ -16,6 +16,7 @@ Crewisle is a Mac app that runs several Claude Code and Codex agents at once. Ea
 - **Few questions.** By default an agent asks only before something destructive, such as deleting work that Git does not have. You answer in the app, on the island or, for Claude Code, in the terminal.
 - **Nobody waits unseen.** An agent that asks something turns the island yellow until you answer, and after 5 minutes you are reminded with a sound.
 - **One memory.** What agents learn about your projects, and what you tell them about yourself, is kept on your Mac and shared by agents of all accounts.
+- **No project needed.** Have something compared, planned or written. The agent gets a new folder for it, and what it makes is shown beside the conversation as it is meant to be read. If more comes of it, the folder becomes a project. It also knows what all your other agents are doing, so you can ask it.
 - **Work apart if you want.** An agent works in the project folder, or in a Git worktree of its own.
 
 A team at work. What the agents write each other is in the middle, and a question to you stays in sight below it:
@@ -25,6 +26,10 @@ A team at work. What the agents write each other is in the middle, and a questio
 What an agent changed, with your own terminals below it:
 
 <p><img src="docs/changes.png" alt="The changes of an agent: the files it changed, one of them before and after, and two terminals side by side, one with git push and one with the tests" width="100%"></p>
+
+A task without a project. What the agent has made is beside what it says:
+
+<p><img src="docs/own-folder.png" alt="An agent without a project: its conversation on the left, and on the right the comparison it wrote, with a table" width="100%"></p>
 
 The island stays at the top of the screen over every app. Point at it to see all agents, and answer a request right there:
 
@@ -40,11 +45,11 @@ A team is one entry there, with its helpers below it, and its questions are answ
 <td width="50%"><img src="docs/compare.png" alt="A file as the agent left it beside your own version, with a choice to save or discard yours"><br>When an agent changed the same lines, you choose</td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/agents.png" alt="The list of agents with a request above it"><br>All agents, with open requests first</td>
+<td width="50%"><img src="docs/agents.png" alt="The list of agents with a request above it, the files that one without a project made, and below it the island for a new task"><br>All agents, with open requests first</td>
 <td width="50%"><img src="docs/request.png" alt="An agent that asks before it deletes a folder"><br>A request, on the page of its agent</td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/new-task.png" alt="A new task being written"><br>A new task</td>
+<td width="50%"><img src="docs/new-task.png" alt="A new task being written, with its project, account, model, effort and place to work"><br>A new task, in a project or without one</td>
 <td width="50%"><img src="docs/accounts.png" alt="Accounts with their limits"><br>Accounts and their limits</td>
 </tr>
 <tr>
@@ -161,9 +166,16 @@ The Agents page leads you through the first steps until there is an agent.
 
 1. **Check the tools.** Under **Settings → Tools**, Git and the tools you use should each show a version. A dot beside Tools means that something is missing. If Claude Code or Codex was not found, press **Choose…** beside it and select the `claude` or `codex` program. `which claude` in Terminal prints where it is.
 2. **Add an account.** Under **Accounts**, press **Add account**, choose Claude or ChatGPT, type a name such as "Work" and press **Continue in the browser**. The sign-in page of Claude or ChatGPT opens there. If it shows a different account than you want, switch there first. Repeat this for each account. A sign-in you already have in the terminal is neither used nor changed.
-3. **Add a project.** Under **Projects**, press **Add project** and choose a folder, or drop a folder on that page. Adding it changes nothing in the folder. A new project can use your default account, which is the first one you added. To allow others, open the project and switch them on under **Accounts agents can use here**.
-4. **Give the first task.** Press **New task**, write what should be done and press Return. In the same island you choose the account, the model, the effort and where the agent works. The account decides whether it runs in Claude Code or in Codex.
+3. **Add a project,** if the work is on something you already have, such as code. Under **Projects**, press **Add project** and choose a folder, or drop a folder on that page. Adding it changes nothing in the folder. A new project can use your default account, which is the first one you added. To allow others, open the project and switch them on under **Accounts agents can use here**.
+4. **Give the first task.** Write in the island at the bottom of the Agents page what should be done, and press Return. In the same island you choose the project or **No project**, the account, the model, the effort and, in a project with Git, whether the agent works apart in a worktree. The account decides whether it runs in Claude Code or in Codex.
 5. **Answer what macOS asks.** It asks about notifications when the first agent starts. If a project is in Desktop, Documents or Downloads, it can also ask whether Crewisle may use that folder. Agents can't work there without it.
+
+**Without a project**, an agent gets a new folder in `~/Crewisle`, called like the task. **Files**, above its terminal, has all that it makes there: texts and tables as they are meant to be read, pictures, and code. You can copy them, change them, save them somewhere else, or open them in their own app. In a window of at least 1400 points the latest one stays beside the conversation. **Make it a project** keeps the folder where it is and lets other agents work in it too. When you remove the agent, its files stay.
+
+**Ask it what is going on.** An agent without a project sees all the others, in every project: what each is doing and since when, what waits for you, what was finished, what it changed and what was said. "Which tasks are running?" or "What came of the search yesterday?" is enough. It only looks, and can't start, stop or tell another agent anything. Agents in a project still see only their own one.
+
+> [!NOTE]
+> What such an agent looks up goes to the account that it runs on, also if the project belongs to another account.
 
 You don't put a team together. The agent with the task decides whether it needs anyone else, from what you ask for and in whatever language, and mostly it doesn't. Pages to redesign go to a designer, a review to a reviewer and the question whether something is safe to a security audit, without you having to say so. Then its page shows what they write each other instead of its terminal. **Chat** and **Map** are two views of that, and a click on an agent opens its terminal. What you write goes to the lead, unless you begin with a name, as in `@Tester`, or choose someone else or **Everyone** in the island.
 
@@ -173,10 +185,11 @@ To give an agent its next task, open it and write in the island below its termin
 > Before you let agents work on something important:
 >
 > - They change real files in the project folder. Keep your work committed in Git, or choose **In a separate worktree** for the task.
+> - Without a project they are asked before they change anything outside of their own folder. What a script does that they run can't be seen beforehand.
 > - By default they ask only before something destructive. This is an additional protection and not a guarantee: it can miss a command. **Settings → General → When an agent wants to act → Ask every time** is stricter.
 > - By default Claude agents run in Claude Code's auto mode. Where that is not available, for example because an organization turned it off, Claude Code starts in its manual mode and asks more often.
 > - By default Codex agents run in Codex's sandbox, which lets them write only in the project folder. To go beyond it they ask Codex's own reviewer, which is a model and not you.
-> - In a folder it does not know yet, either tool first asks in the terminal whether you trust it.
+> - In a project folder it does not know yet, either tool first asks in the terminal whether you trust it. For the new, empty folder of a task without a project, Crewisle has said so already.
 
 **Changes** and **Code**, above the terminal, show what the agent did. You can change the code there too, and Cmd+S saves it. **Terminal** beside them opens your own shell in the agent's folder, for example for `git push`. The plus sign adds another one, and the button with two columns splits the one you are in, up to four side by side. Drag the line between them to share the space. In a window of at least 1400 points the changes stay beside the conversation, until you hide them there, and on a large screen everything is drawn a little larger.
 
@@ -186,7 +199,7 @@ Closing the window leaves Crewisle and its agents running. Cmd+Q quits and stops
 
 | Shortcut | What it does |
 |---|---|
-| Cmd+N | New task |
+| Cmd+N | New task, in the project that is open |
 | Cmd+1 to Cmd+6 | Agents, Projects, Accounts, Memory, Activity, Settings |
 | Cmd+, | Settings |
 | Cmd+J | On the page of an agent: open or hide your own terminals |
@@ -227,7 +240,7 @@ rm -rf ~/Library/WebKit/ge.crewisle.desktop ~/Library/Caches/ge.crewisle.desktop
 defaults delete ge.crewisle.desktop
 ```
 
-Your projects and the Claude Code and Codex you use in the terminal are not affected.
+Your projects and the Claude Code and Codex you use in the terminal are not affected. What agents made without a project stays in `~/Crewisle`.
 
 ## Troubleshooting
 
@@ -285,7 +298,7 @@ Each agent has three more tools (`agents/team/tools.rs`), served beside those fo
 
 - It has to look at the project first, and to write down what in the task calls for a helper. You read that in the chat.
 - A small change gets none: up to 3 files and 60 lines, counted from what has changed since the task began and the files the helper would begin with. The exceptions are work where a mistake would cost money, data or safety, a helper that you have asked for yourself, and a designer, because the size of a page does not tell how much work its look is. The same goes for waking a helper that has finished. Without Git the size is not known, and only the model's judgment is left.
-- At most four helpers for a task, until you write again. Only the lead brings them in, and a helper has none of its own.
+- At most 15 helpers for a task, until you write again. Only the lead brings them in, and a helper has none of its own.
 - None on an account that has used 85% of its current limit. Helpers use up your limits like any other agent.
 - A helper can run on the other tool, if the project has a signed-in account for it. Otherwise it uses the lead's account and effort.
 - **Settings → General → Agents bring in others** turns it off.
@@ -294,12 +307,12 @@ Each agent has three more tools (`agents/team/tools.rs`), served beside those fo
 
 - Claude helpers run on the newest Sonnet, whatever the lead runs on. You choose another model, or the lead's, under **Settings → General**. A designer and a security audit on Claude run on the lead's model until you choose one, because their work depends on the model more than most does. Codex helpers have the lead's model, or your default for Codex, until you choose one.
 - A helper gets its part ready to begin with. `create_helper` is refused until the lead has said what to do, in which files and where in them, what is decided, how to check it and when it is done. Crewisle adds what has changed in the task so far. The helper is told to begin there and not to look through the project.
-- Once a task has used 15% of an account's current limit, you are asked before anyone else is brought in. The count starts at your last word. Other agents on the same account count along, because only the whole account's use is known. You can change the 15% too.
+- Once a task has used 15% of an account's current limit, you are asked before anyone else is brought in. The count starts at your last word. It is of what is used already, so many who are brought in right at the beginning can go beyond it together. Other agents on the same account count along, because only the whole account's use is known. You can change the 15% too.
 
 **That nobody goes round in circles.** This is counted, and not left to the agents. Your next word starts the counts again.
 
 - After 6 messages between two helpers, the next one goes to the lead, to decide.
-- After 12 between the lead and one helper, or 40 in the whole team, everything they write is held back and Crewisle asks you: go on, or stop them.
+- After 12 between the lead and one helper, or 40 in the whole team (10 for each helper if there are more than four), everything they write is held back and Crewisle asks you: go on, or stop them.
 - The same message is not sent twice.
 - An agent that makes the same call with the same failing result is told so after 5 times, and the call is refused after 10. With a result that is no failure it is 15 and 40. This holds for an agent that works alone too.
 - Two that wait for each other are noticed, and so is a helper that fails or that you stop: whoever waits for it is told.
@@ -320,13 +333,24 @@ By default an agent asks only before it destroys something that can't be brought
 - What is built or installed again does not count: `node_modules`, `dist`, caches, temporary files, or a folder that Git ignores entirely.
 - Crewisle only ever adds a question. It approves nothing by itself. Claude Code's auto mode still blocks what it finds dangerous, and Codex's sandbox and reviewer still hold.
 - What an agent types into a program that is already running, such as an open shell, is not looked at.
+- An agent without a project is asked about whatever it would change outside of its own folder, with its editing tools and with commands (`agents/permissions/outside.rs`). Reading and temporary files don't count. What a script it runs does can't be told from the command.
 - Settings can make agents ask every time, or leave it to the account. Both count from an agent's next start.
 - **Activity → Approval history** shows what was asked, what was answered and where.
 
+### Tasks without a project
+
+- Each has a folder in `~/Crewisle` and a hidden entry among the projects (`projects/own_folder.rs`), which holds its memory and activity. **Make it a project** only makes that entry visible. A name that is taken gets a number.
+- The agent is told that the folder is its own, that nobody has to know code to use what it makes, and to leave the result in files there.
+- Claude Code asks about each new folder whether you trust it. Crewisle notes in the account's `.claude.json` that you do for this one, which it has just made and which is empty. Codex is told the same when it starts, and nothing is written for it.
+- **Files** lists what is in the folder, the latest first, without hidden files. Markdown becomes elements of the page one by one (`features/results/Markdown.tsx`), so nothing in a file can run in the window, and a picture from the web is only a link. Documents open in their own app. Whatever could run is shown in the Finder instead.
+- Removing the agent leaves the folder, unless it is empty.
+
+**What it sees.** Two more tools (`agents/overview.rs`) are offered to it, and to nobody else: `see_all_work` lists all agents, finished tasks, projects and limits, and `look_at_agent` shows one of them with its tasks, changes, team and the latest of its conversation. The conversation is read from the record that Claude Code or Codex keeps (`agents/conversation.rs`). Known kinds of secrets are hidden, and a helper it brings in does not get these tools.
+
 ### Changes, code and your own terminals
 
-- **Since this task** compares the folder with how it was when you gave the agent its task, so what it has already committed counts too, and so does what a command changed. A word to an agent that is still working belongs to the same task. **Not committed** compares with the last commit, and **Whole branch**, in a worktree, with where the branch began.
-- For that, `changes/snapshots.rs` takes the folder into a Git tree when a task begins. The tree and the files in it are in `~/.crewisle/snapshots/<agent id>/`, and nothing is added to your repository. They are replaced with the next task and deleted with the agent. Files that Git ignores are left out, and so are new ones over 20 MB.
+- **Since this task** compares the folder with how it was when you gave the agent its task, so what it has already committed counts too, and so does what a command changed. What is pushed goes from the list, whoever pushed it, and a file that changes again after that is compared with what was pushed. A word to an agent that is still working belongs to the same task. **Not committed** compares with the last commit, and **Whole branch**, in a worktree, with where the branch began.
+- For that, `changes/snapshots.rs` takes the folder into a Git tree when a task begins. The tree and the files in it are in `~/.crewisle/snapshots/<agent id>/`, and nothing is added to your repository. They are replaced with the next task and deleted with the agent. Whether something is pushed is read from what your repository knows of its remotes, without asking them. Files that Git ignores are left out, and so are new ones over 20 MB.
 - It shows what changed in the folder, and not by whom. When two agents work in the same folder, or you do too, each one's page shows the changes of all. In a worktree an agent is alone.
 - Code can be changed under **Code** and in the changes, there on the side that is new. Nothing is written before you save with Cmd+S, so an agent never reads half a thought. A dot marks what is not saved. It stays while you look at something else, and quitting asks about it.
 - An agent may be at the same file. What it changes elsewhere in the file is joined with yours as you go. If it changed the same lines, or ones right beside them, you compare the two and choose. A file is never written over unless it is still as you last saw it (`changes/save.rs`).
@@ -383,7 +407,7 @@ macOS has no Dynamic Island for apps to use. This is a floating panel of our own
 
 <p><img src="docs/memory.png" alt="The Memory page: what agents remember about you, with one guess that waits for an answer" width="100%"></p>
 
-It has four layers: you, a project, an agent, and the record of each session. Agents of every account share it, and an agent sees only its own project's part. What one agent of a team noted for itself, the others of the team see too, so a helper does not start from nothing.
+It has four layers: you, a project, an agent, and the record of each session. Agents of every account share it, and an agent sees only its own project's part. One without a project can search all of it. What one agent of a team noted for itself, the others of the team see too, so a helper does not start from nothing.
 
 - **How it is learned.** `hooks/` also serves a small MCP server (`memory/tools.rs`) with three tools: `remember`, `search_memory` and `retire_memory`. The agent decides what is worth a note while it works. Crewisle never runs a model just for the memory, but reading and saving notes counts toward the agent's usage like the rest of its work. Session records are built from the reported events, without a model.
 - **What is known about you.** A note is kept at once only if the agent quotes you and the quote is found in what you wrote to it. Everything else is a guess: it waits under Memory, no agent acts on it, and it is used only after you confirm it. A guess you turn down is kept, so that it is not suggested again.
@@ -412,7 +436,7 @@ With eight Claude agents at work at once, Crewisle and its window took about hal
 - Claude Code and Codex do every sign-in and store their own credentials in the Keychain, one entry per account's folder. Codex would use a plain file, so Crewisle tells it to use the Keychain, with every command. Crewisle never reads, copies or stores credentials.
 - Every `claude` and `codex` process of an account goes through `src-tauri/src/cli/`, which drops what that tool would inherit from your shell: `ANTHROPIC_*` and `CLAUDE*`, or `OPENAI_*` and `CODEX_*`. One stray `ANTHROPIC_API_KEY` would otherwise replace the account's own sign-in.
 - Crewisle itself changes no project files, except the one you edit and save. For an agent that works apart it adds a worktree and a `crewisle/…` branch to the repository. It never merges, never deletes a branch, and never deletes a worktree with uncommitted changes.
-- Agents work in the project folder unless a worktree is chosen.
+- Agents work in the project folder unless a worktree is chosen, and in a new folder if there is no project.
 - Nothing is started or repeated by itself, except that a running agent goes on after a lost connection. Resuming opens the conversation and waits.
 - Text is cleaned of anything that looks like a secret (`redact.rs`) before it is stored.
 - Memory belongs to Crewisle. No memory table refers to an account.

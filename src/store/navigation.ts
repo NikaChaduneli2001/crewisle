@@ -22,15 +22,17 @@ interface Place {
   page: Page;
   /** The agent that is open, on the Agents page. */
   agentId?: string;
+  /** What to show of what it has made. */
+  file?: string;
   /** The project that is open, on the Projects page. */
   projectId?: string;
-  /** A new task is being written there, for a project if it was begun from one. */
+  /** A new task is to be written there, for a project if it was begun from one. Another one each time. */
   newTask?: { projectId?: string };
 }
 
 interface Navigation extends Place {
   open: (page: Page) => void;
-  openAgent: (id: string) => void;
+  openAgent: (id: string, file?: string) => void;
   openProject: (id: string) => void;
   openNewTask: (projectId?: string) => void;
 }
@@ -38,12 +40,12 @@ interface Navigation extends Place {
 export const useNavigation = create<Navigation>((set) => {
   const go = (place: Place) => {
     localStorage.setItem(LAST_PAGE, place.page);
-    set({ agentId: undefined, projectId: undefined, newTask: undefined, ...place });
+    set({ agentId: undefined, file: undefined, projectId: undefined, newTask: undefined, ...place });
   };
   return {
     page: "agents",
     open: (page) => go({ page }),
-    openAgent: (agentId) => go({ page: "agents", agentId }),
+    openAgent: (agentId, file) => go({ page: "agents", agentId, file }),
     openProject: (projectId) => go({ page: "projects", projectId }),
     openNewTask: (projectId) => go({ page: "agents", newTask: { projectId } }),
   };

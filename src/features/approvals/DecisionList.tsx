@@ -37,7 +37,8 @@ export function DecisionList({ decisions }: { decisions: Decision[] }) {
                 onClick={() => openAgent(decision.agentId)}
                 className="mt-0.5 text-muted hover:text-ink"
               >
-                {decision.agentName} in {decision.projectName}
+                {decision.agentName}
+                {decision.projectName && ` in ${decision.projectName}`}
               </button>
             </div>
           </li>

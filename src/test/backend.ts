@@ -9,7 +9,7 @@ import { clearDrafts } from "../store/drafts";
 import { clearEdits } from "../store/edits";
 import { useNavigation, type Page } from "../store/navigation";
 import { hideShells } from "../store/shells";
-import type { Account, ActivityEvent, Agent, Approval, Attachment, Change, Changes, CodexModel, Decision, Files, GitStatus, Limit, MemoryEntry, Message, NoticeAccess, Project, Settings, Shell, Sides, Team } from "../types";
+import type { Account, ActivityEvent, Agent, Approval, Attachment, Change, Changes, CodexModel, Decision, Files, GitStatus, Limit, Made, MadeFile, MemoryEntry, Message, NoticeAccess, Project, Settings, Shell, Sides, Team } from "../types";
 
 // Each handler knows the arguments of its own command.
 type Handler = (args: any) => unknown;
@@ -65,6 +65,7 @@ export const agent = (id: string, extra: Partial<Agent> = {}): Agent => ({
   name: id,
   projectId: "Talk",
   projectName: "Talk",
+  ownFolder: null,
   accountId: "Work",
   accountName: "Work",
   provider: "claude",
@@ -122,8 +123,14 @@ export const change = (path: string, extra: Partial<Change> = {}): Change => ({
 
 export const changes = (...files: Change[]): Changes => {
   const sum = (key: "added" | "removed") => files.reduce((all, file) => all + (file[key] ?? 0), 0);
-  return { state: "known", since: "task", files, count: files.length, added: sum("added"), removed: sum("removed") };
+  return { state: "known", since: "task", pushed: false, files, count: files.length, added: sum("added"), removed: sum("removed") };
 };
+
+/** The later in the list, the older it is. */
+export const made = (...paths: string[]): Made => ({
+  files: paths.map((path, index): MadeFile => ({ path, size: 1200, changed: 1000 - index, opens: !path.endsWith(".py") })),
+  count: paths.length,
+});
 
 export const memory = (title: string, extra: Partial<MemoryEntry> = {}): MemoryEntry => ({
   id: title,
@@ -165,6 +172,9 @@ const initial = () => ({
   shells: [] as Shell[],
   changes: changes(),
   files: { paths: [], more: false } as Files,
+  made: made(),
+  /** What the files in the folder of a task without a project say, by their paths. */
+  contents: {} as Record<string, string>,
   /** One file, whichever is asked for. */
   sides: { before: { kind: "text", text: "old" }, after: { kind: "text", text: "new" }, version: "1" } as Sides,
   /** How many files the window says are not saved. */
@@ -197,6 +207,8 @@ const READS: Record<string, Handler> = {
   list_changes: () => backend.changes,
   list_files: () => backend.files,
   read_file: () => backend.sides,
+  list_made: ({ limit }) => ({ ...backend.made, files: backend.made.files.slice(0, limit) }),
+  read_made: ({ path }) => new TextEncoder().encode(backend.contents[path] ?? "").buffer,
   note_unsaved: ({ count }) => void (backend.unsaved = count),
   list_memory: () => backend.memory.filter((entry) => entry.layer !== "session"),
   list_memory_sessions: ({ agentId }) => backend.memory.filter((it) => it.layer === "session" && it.agentId === agentId),
@@ -231,7 +243,8 @@ const WRITES: Record<string, Handler> = {
     return added;
   },
   create_agent: ({ draft }) => {
-    const added = agent("new", draft);
+    const alone = { projectId: "own", projectName: null, ownFolder: `~/Crewisle/${draft.name}` };
+    const added = agent("new", { ...draft, ...(draft.projectId ? {} : alone) });
     backend.agents = [...backend.agents, added];
     void emit("agents:changed");
     return added;

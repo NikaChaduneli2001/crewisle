@@ -9,7 +9,7 @@ import { useLive } from "../../hooks/useLive";
 import { useStored } from "../../hooks/useStored";
 import { useWide } from "../../hooks/useWide";
 import { listAccounts, listApprovals, restartAgent } from "../../services/backend";
-import type { Agent } from "../../types";
+import type { Agent, Change } from "../../types";
 import { NextLimit } from "../accounts/Limits";
 import { RequestIsland } from "../approvals/Request";
 import { ChangesPane } from "../code/ChangesPane";
@@ -17,6 +17,9 @@ import { Counts } from "../code/Counts";
 import { LayoutChoice } from "../code/LayoutChoice";
 import { useChanges } from "../code/useChanges";
 import { SINCE, Workspace, type Tab } from "../code/Workspace";
+import { FilesPane } from "../results/FilesPane";
+import { MadePanel } from "../results/MadePanel";
+import { useMade } from "../results/useMade";
 import { ChangedFiles, MemberCard, PairCard } from "../team/Beside";
 import { Chat } from "../team/Chat";
 import { nameOf } from "../team/members";
@@ -38,20 +41,28 @@ interface Props {
   helpers: Agent[];
   /** Which of them all was opened. */
   openedId: string;
+  /** A file that it was opened for. */
+  file?: string;
   /** Opens another one of them. */
   onOpen: (id: string) => void;
   onClose: () => void;
 }
 
 /** An agent at work, or with others the whole team. */
-export function AgentView({ agent, helpers, openedId, onOpen, onClose }: Props) {
+export function AgentView({ agent, helpers, openedId, file, onOpen, onClose }: Props) {
   const { run, error, busy } = useAction();
   const isWide = useWide();
-  const [tab, setTab] = useState<Tab>("conversation");
-  const [chosen, setChosen] = useState<string>();
+  const [filesBeside, setFilesBeside] = useStored("crewisle.filesBeside", ["shown", "hidden"]);
+  // Where there is no room for it beside the conversation, it comes first.
+  const [tab, setTab] = useState<Tab>(file && !(isWide && filesBeside === "shown") ? "code" : "conversation");
+  const [chosen, setChosen] = useState(file);
+  const [edited, setEdited] = useState<string>();
   const changes = useChanges(agent.id);
   // What was there before the first task is not the agent's doing.
   const done = changes.lacksStart ? undefined : changes.known;
+  const hasOwnFolder = agent.ownFolder !== null;
+  const madeState = useMade(hasOwnFolder ? agent.id : undefined);
+  const made = hasOwnFolder ? madeState.made : undefined;
 
   const team: [Agent, ...Agent[]] = [agent, ...helpers];
   const isTeam = helpers.length > 0;
@@ -69,6 +80,7 @@ export function AgentView({ agent, helpers, openedId, onOpen, onClose }: Props) 
   // Without room beside the talk, a terminal lies over it.
   const [isOver, setOver] = useState(false);
   const [beside, setBeside] = useStored("crewisle.changesBeside", ["shown", "hidden"]);
+  const [isBeside, setIsBeside] = hasOwnFolder ? [filesBeside, setFilesBeside] : [beside, setBeside];
   const [layout, setLayout] = useStored("crewisle.besideLayout", ["unified", "split"]);
 
   const accounts = useLive(listAccounts, "accounts:changed").data;
@@ -86,7 +98,7 @@ export function AgentView({ agent, helpers, openedId, onOpen, onClose }: Props) 
   );
   const openFile = (path?: string) => {
     if (path) setChosen(path);
-    setTab("changes");
+    setTab(hasOwnFolder ? "code" : "changes");
   };
 
   const member = (onClose?: () => void) =>
@@ -101,14 +113,23 @@ export function AgentView({ agent, helpers, openedId, onOpen, onClose }: Props) 
   let main: ReactNode = conversation(agent);
   let aside: { width: string; content: ReactNode } | undefined;
   if (isTeam) {
-    const changedFiles = changes.known?.files ?? [];
+    const changedFiles = made
+      ? made.files.map(({ path }): Change => ({ path, oldPath: null, kind: "added", added: null, removed: null }))
+      : (changes.known?.files ?? []);
     aside = isWide
       ? {
           width: "clamp(440px, 34%, 680px)",
           content: (
             <div className="flex min-h-0 flex-1 flex-col gap-3.5">
               {member()}
-              <ChangedFiles team={team} changed={changedFiles} count={changes.known?.count ?? 0} files={files} onOpen={openFile} />
+              <ChangedFiles
+                title={hasOwnFolder ? "Files" : "Changes"}
+                team={team}
+                changed={changedFiles}
+                count={(made ?? changes.known)?.count ?? 0}
+                files={files}
+                onOpen={openFile}
+              />
             </div>
           ),
         }
@@ -141,7 +162,31 @@ export function AgentView({ agent, helpers, openedId, onOpen, onClose }: Props) 
           <Waiting team={team} approvals={approvals} questions={questions} atTerminal={atTerminal} onOpen={select} />
         </section>
       );
-  } else if (isWide && beside === "shown" && changes.isRepository) {
+  } else if (hasOwnFolder && isWide && filesBeside === "shown") {
+    aside = {
+      width: "minmax(0, 1fr)",
+      content: (
+        <section
+          aria-label="Files beside"
+          className="flex min-h-0 flex-1 overflow-hidden rounded-2xl bg-[#090c13] ring-1 ring-white/8 ring-inset"
+        >
+          {tab === "conversation" && (
+            <MadePanel
+              agentId={agent.id}
+              state={madeState}
+              chosen={chosen}
+              onChoose={setChosen}
+              onAll={openFile}
+              onEdit={(path) => {
+                setEdited(path);
+                openFile(path);
+              }}
+            />
+          )}
+        </section>
+      ),
+    };
+  } else if (!hasOwnFolder && isWide && beside === "shown" && changes.isRepository) {
     aside = {
       width: "minmax(0, 1fr)",
       content: (
@@ -247,6 +292,23 @@ export function AgentView({ agent, helpers, openedId, onOpen, onClose }: Props) 
           tab={tab}
           onTab={setTab}
           changes={changes}
+          own={
+            hasOwnFolder
+              ? {
+                  count: made?.count ?? 0,
+                  content: (
+                    <FilesPane
+                      agentId={agent.id}
+                      state={madeState}
+                      chosen={chosen}
+                      onChoose={setChosen}
+                      edited={edited}
+                      onEdit={setEdited}
+                    />
+                  ),
+                }
+              : undefined
+          }
           chosen={chosen}
           onChoose={setChosen}
           waiting={waiting}
@@ -283,14 +345,14 @@ export function AgentView({ agent, helpers, openedId, onOpen, onClose }: Props) 
                 </p>
               )}
               <NewConversation agent={agent} helpers={helpers} run={run} busy={busy} />
-              {!isTeam && isWide && changes.isRepository && (
+              {!isTeam && isWide && (hasOwnFolder || changes.isRepository) && (
                 <button
                   type="button"
-                  aria-pressed={beside === "shown"}
-                  onClick={() => setBeside(beside === "shown" ? "hidden" : "shown")}
+                  aria-pressed={isBeside === "shown"}
+                  onClick={() => setIsBeside(isBeside === "shown" ? "hidden" : "shown")}
                   className={TOGGLE}
                 >
-                  <PanelRight size={14} aria-hidden /> Changes beside
+                  <PanelRight size={14} aria-hidden /> {hasOwnFolder ? "Files" : "Changes"} beside
                 </button>
               )}
             </>
@@ -324,7 +386,17 @@ export function AgentView({ agent, helpers, openedId, onOpen, onClose }: Props) 
                 ) : (
                   <div className={`absolute bottom-7 ${aside ? "inset-x-4" : "inset-x-0"}`}>
                     <TaskComposer team={team} field={field} run={run} busy={busy}>
-                      {!isTeam && !aside && !!done?.count && tab === "conversation" && (
+                      {!isTeam && !aside && !!made?.count && tab === "conversation" && (
+                        <button
+                          type="button"
+                          title="Show what it made"
+                          onClick={() => setTab("code")}
+                          className="flex h-[30px] shrink-0 items-center rounded-full bg-white/7 px-3 whitespace-nowrap hover:bg-white/12"
+                        >
+                          {made.count === 1 ? "1 file" : `${made.count} files`}
+                        </button>
+                      )}
+                      {!isTeam && !aside && !hasOwnFolder && !!done?.count && tab === "conversation" && (
                         <button
                           type="button"
                           title="Show what changed"

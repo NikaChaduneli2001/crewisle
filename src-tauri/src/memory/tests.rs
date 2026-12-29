@@ -10,9 +10,9 @@ use super::{
 use crate::{database::Database, error::AppResult, settings};
 
 /// The agent of the first account, one of the second in the same project, and one elsewhere.
-const ONE: Scope = Scope { project_id: "p1", agent_id: "g1", session_id: "s1" };
-const TWO: Scope = Scope { project_id: "p1", agent_id: "g2", session_id: "s2" };
-const ELSEWHERE: Scope = Scope { project_id: "p2", agent_id: "g3", session_id: "s3" };
+const ONE: Scope = Scope { project_id: "p1", agent_id: "g1", session_id: "s1", sees_all: false };
+const TWO: Scope = Scope { project_id: "p1", agent_id: "g2", session_id: "s2", sees_all: false };
+const ELSEWHERE: Scope = Scope { project_id: "p2", agent_id: "g3", session_id: "s3", sees_all: false };
 
 fn world() -> Database {
     let db = Database::in_memory();
@@ -116,7 +116,7 @@ fn a_team_shares_what_each_of_it_found_out() {
          INSERT INTO agent_sessions (id, agent_id, conversation_id, started_at, memory_at) VALUES
              ('s4', 'g4', 'c4', '1', '1'), ('s5', 'g5', 'c5', '1', '1');",
     );
-    let [tester, devops] = [("g4", "s4"), ("g5", "s5")].map(|(agent_id, session_id)| Scope { project_id: "p1", agent_id, session_id });
+    let [tester, devops] = [("g4", "s4"), ("g5", "s5")].map(|(agent_id, session_id)| Scope { project_id: "p1", agent_id, session_id, sees_all: false });
     save(&db, &ONE, "discovery", "How tests run", "npm test needs no database.");
     save(&db, &tester, "dead_end", "Fake clock", "It breaks the session store.");
 
@@ -267,6 +267,22 @@ fn files_follow_the_memory_and_leave_others_alone() {
 
 fn ask(db: &Database, scope: &Scope, method: &str, params: Value) -> tools::Handled {
     tools::handle(db, scope, &json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }))
+}
+
+#[test]
+fn one_without_a_project_finds_what_is_known_about_all() {
+    let db = world();
+    save(&db, &ONE, "decision", "Payments", "Paid with cards only.");
+    save(&db, &ONE, "dead_end", "Payments cache", "Did not help.");
+    let search = |scope: &Scope| {
+        let reply = ask(&db, scope, "tools/call", json!({ "name": "search_memory", "arguments": { "query": "payments" } })).reply;
+        reply.unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(search(&ELSEWHERE), "Nothing about this is remembered.");
+    let all = search(&Scope { sees_all: true, ..ELSEWHERE });
+    assert!(all.contains("Paid with cards only.") && all.contains("Did not help.") && all.contains(", project Shop)"), "{all}");
+    assert!(!search(&ONE).contains("project Shop"), "it knows where it is");
+    assert_eq!(told(&db, &Scope { sees_all: true, ..ELSEWHERE }), "", "it is not told all that by itself");
 }
 
 fn use_tool(db: &Database, name: &str, arguments: Value) -> (String, bool) {

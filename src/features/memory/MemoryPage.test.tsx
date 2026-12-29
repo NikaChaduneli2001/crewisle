@@ -37,6 +37,36 @@ test("each scope shows only its own notes", async () => {
   await screen.findByText("What it is told when a conversation starts");
 });
 
+test("an agent without a project keeps what is known about its folder too", async () => {
+  const own = { projectId: "own", projectName: null };
+  backend.projects = [project("Talk")];
+  backend.agents = [agent("Lisbon", { ...own, ownFolder: "~/Crewisle/Lisbon" })];
+  backend.memory = [
+    memory("Six years old", { ...own, layer: "project", category: "decision" }),
+    memory("Closed on Monday", { ...own, layer: "agent", agentId: "Lisbon", category: "discovery" }),
+  ];
+  render(<MemoryPage />);
+  await open("Lisbon");
+  await screen.findByRole("article", { name: "Six years old" });
+  expect(screen.getAllByRole("article")).toHaveLength(2);
+
+  for (const kind of ["convention", "dead_end"]) {
+    await userEvent.click(await screen.findByRole("button", { name: "Add a note" }));
+    await userEvent.selectOptions(screen.getByLabelText("Kind"), kind);
+    await userEvent.type(screen.getByLabelText("Title"), "Trams");
+    await userEvent.type(screen.getByLabelText("Note"), "No trams");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  }
+  await userEvent.click(screen.getByRole("button", { name: "Actions for the memory" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Forget Lisbon…" }));
+  const note = { title: "Trams", content: "No trams", projectId: "own" };
+  expect(backend.calls).toEqual([
+    ["add_memory", { draft: { ...note, category: "convention" } }],
+    ["add_memory", { draft: { ...note, category: "dead_end", agentId: "Lisbon" } }],
+    ["forget_memory", { projectId: "own" }],
+  ]);
+});
+
 test("a guess waits for an answer, and calls for one once it came up again", async () => {
   backend.memory = [memory("Short answers", { status: "suggested", confidence: 0.4 })];
   render(<><Navigation /><MemoryPage /></>);

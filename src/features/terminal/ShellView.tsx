@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { detachShell, openShell, resizeShell, writeShell } from "../../services/backend";
 import { connect, showScreen } from "./screen";
 
-/** How long nothing is printed until a command counts as done. */
+/** How long nothing is printed until a command may be done. */
 const QUIET = 500;
 
 interface Props {
@@ -42,21 +42,24 @@ export function ShellView({ agentId, number, isActive, onProblem, onSettled }: P
         if (closed) return;
         focus.current = () => view.focus();
         if (latest.current.isActive) view.focus();
+        latest.current.onSettled(); // Something may have ended while it was out of sight.
       },
       (cause) => !closed && latest.current.onProblem(cause),
     );
 
     // The shell does not say when a command ends. What it prints, and then stops printing, does.
+    // Each pause counts, because a push waits for the network before it is through.
     let timer = 0;
-    let isWaiting = false;
-    const settle = () => {
-      isWaiting = false;
-      latest.current.onSettled();
-    };
-    const sent = view.onData((keys) => (isWaiting ||= keys.includes("\r")));
+    let isRunning = false;
+    const settle = () => latest.current.onSettled();
+    const sent = view.onData((keys) => {
+      if (keys.includes("\r")) isRunning = true;
+      // What is printed now only shows what is typed. The terminal's own answers begin with Escape.
+      else if (!keys.startsWith("\x1b")) isRunning = false;
+    });
     const printed = view.onWriteParsed(() => {
       clearTimeout(timer);
-      if (isWaiting) timer = window.setTimeout(settle, QUIET);
+      if (isRunning) timer = window.setTimeout(settle, QUIET);
     });
 
     return () => {

@@ -2,7 +2,7 @@ import { emit } from "@tauri-apps/api/event";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
-import { startOn, account, agent, backend, limit, project, useBackend } from "../../test/backend";
+import { startOn, account, agent, backend, limit, made, project, useBackend } from "../../test/backend";
 import type { Agent, Approval } from "../../types";
 import { useNavigation } from "../../store/navigation";
 import { AgentsPage } from "./AgentsPage";
@@ -27,7 +27,8 @@ beforeEach(() => {
 
 const openAgent = (id: string) => useNavigation.getState().openAgent(id);
 
-const newTask = () => act(() => useNavigation.getState().openNewTask());
+/** Without an id, the last project is meant, and at first none. */
+const newTask = (projectId?: string) => act(() => useNavigation.getState().openNewTask(projectId));
 
 async function choose(name: string, item: string) {
   await userEvent.click(await screen.findByRole("button", { name: `Actions for ${name}` }));
@@ -39,24 +40,30 @@ test("the first steps say what is still missing", async () => {
   backend.projects = [];
   backend.picked = "/code/talk";
   render(<AgentsPage />);
-  await screen.findByText("Three steps to an agent");
+  await screen.findByText("Two steps to an agent");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "New task" }).disabled).toBe(true);
   await act(async () => {
     backend.accounts = [account("Work", { isDefault: true, authStatus: "signed_in" })];
     await emit("accounts:changed");
   });
-  await screen.findByText("Two steps to an agent");
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "New task" }).disabled).toBe(true);
-  await userEvent.click(screen.getByRole("button", { name: "Choose a folder" }));
   await screen.findByText("One step to an agent");
-  expect(backend.calls).toEqual([["add_project", { path: "/code/talk" }]]);
   await userEvent.click(screen.getByRole("button", { name: "New task" }));
-  await screen.findByText(/No account works in/);
+  expect(document.activeElement).toBe(screen.getByLabelText("Task"));
+  await screen.findByText(/Works in a new folder of its own/);
+
+  // A project is not needed, but can be chosen for the task.
+  await userEvent.click(screen.getByRole("button", { name: "Choose a folder" }));
+  await screen.findByText(/added is there to choose/);
+  expect(backend.calls).toEqual([["add_project", { path: "/code/talk" }]]);
+  await userEvent.selectOptions(screen.getByLabelText("Project"), "added");
+  await userEvent.click(await screen.findByRole("button", { name: "Choose its accounts" }));
+  expect(useNavigation.getState()).toMatchObject({ page: "projects", projectId: "added" });
 });
 
 test("a task is given to a new agent, which is opened", async () => {
   backend.agents = [agent("Tests")];
   render(<AgentsPage />);
-  await userEvent.click(await screen.findByRole("button", { name: "New task" }));
+  await newTask("Talk");
   const form = await screen.findByRole("form", { name: "New task" });
   const accounts = within(form).getByLabelText("Account");
   expect(within(accounts).queryByText("Unassigned")).toBeNull();
@@ -71,6 +78,57 @@ test("a task is given to a new agent, which is opened", async () => {
   ]);
 });
 
+test("a task needs no project, and any account can do it", async () => {
+  backend.agents = [agent("Plan a trip", { projectName: null, ownFolder: "~/Crewisle/Plan a trip" })];
+  render(<AgentsPage />);
+  const task = await screen.findByLabelText("Task");
+  await userEvent.type(task, "Plan a trip to Lisbon");
+  await screen.findByText("Works in a new folder of its own, and asks before it changes anything outside it.");
+  expect(screen.queryByLabelText("Works in")).toBeNull();
+  await userEvent.selectOptions(screen.getByLabelText("Account"), "Unassigned");
+  await userEvent.click(screen.getByRole("button", { name: "Plan a trip 2" }));
+  await userEvent.clear(screen.getByLabelText("Agent name"));
+  await userEvent.type(screen.getByLabelText("Agent name"), "Lisbon{Enter}");
+  expect(backend.calls).toEqual([]);
+  await userEvent.type(task, "{Enter}");
+  await screen.findByRole("heading", { name: "Lisbon" });
+  expect(backend.calls).toMatchObject([
+    ["create_agent", { draft: { name: "Lisbon", projectId: null, accountId: "Unassigned", executionMode: "shared" } }],
+    ["assign_task", { id: "new", task: "Plan a trip to Lisbon" }],
+  ]);
+  screen.getByText(/^No project/);
+});
+
+test("the project that was chosen last is there for the next task", async () => {
+  const view = render(<AgentsPage />);
+  await userEvent.selectOptions(await screen.findByLabelText("Project"), "Talk");
+  view.unmount();
+  render(<AgentsPage />);
+  await screen.findByPlaceholderText("What should be done in Talk?");
+  await act(async () => {
+    backend.projects = [];
+    await emit("projects:changed");
+  });
+  await screen.findByPlaceholderText("What should be done?");
+});
+
+test("what a task without a project has made is in the list, and opens from there", async () => {
+  const own = { projectName: null, ownFolder: "~/Crewisle/Lisbon", status: "completed" } as const;
+  backend.agents = [agent("Lisbon", own), agent("Rome", { ...own, status: "running" }), agent("Backend")];
+  backend.made = made("Plan.md", "Costs.csv", "days/One.md", "make.py");
+  backend.contents = { "Costs.csv": "Day,Cost\nOne,40" };
+  render(<AgentsPage />);
+  await userEvent.click(await screen.findByRole("button", { name: "Costs.csv" }));
+  await screen.findByRole("columnheader", { name: "Cost" });
+  await userEvent.click(screen.getByRole("button", { name: "Agents" }));
+
+  // One at work has not finished them, and a project has its own page.
+  expect(await screen.findAllByRole("button", { name: "1 more files" })).toHaveLength(1);
+  await userEvent.selectOptions(screen.getByLabelText("Filter by project"), "No project");
+  expect(screen.queryByText("Backend")).toBeNull();
+  screen.getByText("Rome");
+});
+
 test("an agent is called what its task begins with, unless one there already is", () => {
   expect(suggestName("  add rate limits to the login", "claude", [])).toBe("Add rate limits");
   expect(suggestName("Fix the bug.", "claude", ["Fix the bug", "Fix the bug 2"])).toBe("Fix the bug 3");
@@ -79,7 +137,7 @@ test("an agent is called what its task begins with, unless one there already is"
 
 test("a worktree can be chosen, and says what it leaves out", async () => {
   render(<AgentsPage />);
-  await newTask();
+  await newTask("Talk");
   await screen.findByText(/appear in the project folder/);
   await userEvent.selectOptions(screen.getByLabelText("Works in"), "worktree");
   await screen.findByText(/2 changed files are not committed/);
@@ -88,23 +146,23 @@ test("a worktree can be chosen, and says what it leaves out", async () => {
 test("another agent in the same folder is pointed out", async () => {
   backend.agents = [agent("Tests", { connected: true }), agent("Apart", { connected: true, executionMode: "worktree" })];
   render(<AgentsPage />);
-  await newTask();
+  await newTask("Talk");
   await screen.findByText(/Tests is working in this folder too/);
 });
 
 test("without a commit only the project folder is offered", async () => {
   backend.git = { state: "repository", branch: "main", hasCommits: false, changedFiles: 1, ahead: 0, behind: 0 };
   render(<AgentsPage />);
-  await newTask();
+  await newTask("Talk");
   await screen.findByText(/A worktree needs at least one commit/);
-  expect((screen.getByLabelText("Works in") as HTMLSelectElement).value).toBe("shared");
+  expect(screen.queryByLabelText("Works in")).toBeNull();
 });
 
 test("nothing starts before it is known where the agent can work", async () => {
   let answer = (_: unknown) => {};
   backend.overrides.get_project_git = () => new Promise((resolve) => (answer = resolve));
   render(<AgentsPage />);
-  await newTask();
+  await newTask("Talk");
   await userEvent.type(await screen.findByLabelText("Task"), "Fix{Enter}");
   expect(backend.calls).toEqual([]);
   await act(async () => answer(backend.git));
@@ -118,17 +176,18 @@ test("an agent that can't start is in the list with the reason, and keeps its ta
     throw { code: "invalid", message: "Sign in to Work first, under Accounts" };
   };
   render(<AgentsPage />);
-  await newTask();
+  await newTask("Talk");
   await screen.findByText(/appear in the project folder/);
   await userEvent.type(screen.getByLabelText("Task"), "Fix the login{Enter}");
   expect((await screen.findByRole("alert")).textContent).toContain("Sign in to Work first");
+  expect(screen.getByLabelText<HTMLTextAreaElement>("Task").value).toBe("");
   await userEvent.click(await screen.findByRole("button", { name: /Fix the login/ }));
   expect((await screen.findByLabelText<HTMLTextAreaElement>("Task")).value).toBe("Fix the login");
 });
 
 test("an agent can start without a task", async () => {
   render(<AgentsPage />);
-  await newTask();
+  await newTask("Talk");
   await screen.findByText(/appear in the project folder/);
   await userEvent.click(screen.getByRole("button", { name: /start without a task/ }));
   await screen.findByRole("heading", { name: "Claude" });
@@ -351,7 +410,6 @@ test("a Codex agent gets the models of its own account", async () => {
   await screen.findByRole("option", { name: "GPT-6.2 Sol" });
   expect(model().value).toBe("gpt-5.5");
   expect(levels()).toEqual(["Default effort", "Low", "Medium", "High", "Ultra, runs as High"]);
-  screen.getByText("For everyday work.");
   fireEvent.change(model(), { target: { value: "gpt-6.2-sol" } });
   expect(levels()).toEqual(["Default effort", "Low", "High", "Max", "Ultra"]);
   await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Start agent" }).disabled).toBe(false));

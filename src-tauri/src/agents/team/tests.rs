@@ -24,8 +24,8 @@ fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
     let (project, tool) = (dir.path().join("project"), dir.path().join("tool"));
     fs::create_dir(&project).unwrap();
-    // Stands for both, and draws a prompt that keeps still.
-    fs::write(&tool, "#!/bin/sh\nstty -echo\nexec sleep 60\n").unwrap();
+    // Stands for both, draws a prompt that keeps still, and takes in whatever is typed.
+    fs::write(&tool, "#!/bin/sh\nstty -echo -icanon\nexec cat > /dev/null\n").unwrap();
     fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
     let db = Db::new(Database::in_memory());
     db.lock()
@@ -241,10 +241,10 @@ fn nobody_is_brought_in_without_need() {
     let tester = w.helper("Tester");
     let (text, failed) = w.calls(&tester, "create_helper", part("Other", json!({})));
     assert!(failed && text.contains("Only the lead"));
-    for name in ["Reviewer", "DevOps", "Writer"] {
-        assert!(!w.brings_in(name).1);
+    for number in 2..=MAX_HELPERS {
+        assert!(!w.brings_in(&format!("Helper {number}")).1);
     }
-    refused("Fifth", "4 is the most");
+    refused("Another", "15 is the most");
 
     // As the person gives it something new, it has to look again whether that needs anyone.
     w.ends(LEAD, "They are at it");
@@ -253,7 +253,80 @@ fn nobody_is_brought_in_without_need() {
     w.reads(LEAD);
     assert_eq!(w.ends(LEAD, "Stopped").0, Status::Completed);
     w.says(LEAD, "Something else");
-    refused("Fifth", "Look at the project first");
+    refused("Another", "Look at the project first");
+}
+
+#[test]
+fn a_larger_team_may_write_more() {
+    let w = world();
+    let write = |helper: &str, count: i64| {
+        for number in 0..count {
+            let text = format!("{number}");
+            store::add(&w.db, LEAD, &New::new(Kind::Note, Party::Agent(helper), Party::Agent(LEAD), &text)).unwrap();
+        }
+    };
+    let ids = |count: usize| -> Vec<String> {
+        let known = members(&w.db, LEAD).unwrap().len() - 1;
+        (known..count).for_each(|number| drop(w.helper(&format!("Helper {number}"))));
+        members(&w.db, LEAD).unwrap().into_iter().skip(1).map(|it| it.id).collect()
+    };
+    // Each got its part before, which is one message.
+    let few = ids(4);
+    few.iter().for_each(|id| write(id, 8));
+    assert_eq!(store::talk(&w.db, LEAD, LEAD, &few[0]).unwrap(), Talk::Fine);
+    write(&few[0], 4);
+    assert_eq!(store::talk(&w.db, LEAD, LEAD, &few[1]).unwrap(), Talk::Endless(40));
+    let more = ids(6);
+    assert_eq!(store::talk(&w.db, LEAD, LEAD, &more[5]).unwrap(), Talk::Fine);
+    write(&more[4], 9);
+    write(&more[5], 9);
+    assert_eq!(store::talk(&w.db, LEAD, LEAD, &more[1]).unwrap(), Talk::Endless(60));
+}
+
+#[test]
+fn only_one_without_a_project_sees_all_the_others() {
+    let w = world();
+    let folder = w._dir.path().join("Plan");
+    fs::create_dir(&folder).unwrap();
+    w.db.lock()
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO projects (id, name, path, for_task, created_at, updated_at) VALUES ('own', 'Plan', '{}', 1, '', '');
+             INSERT INTO agents (id, name, project_id, account_id, execution_mode, created_at, updated_at) VALUES
+                 ('alone', 'Plan', 'own', 'a', 'shared', '', '');",
+            folder.display()
+        ))
+        .unwrap();
+    super::super::start(&w.db, &w.runtime, "alone", true, None).unwrap();
+    let Reply::Context(told) = w.report("alone", "SessionStart", json!({})) else { panic!("it is told about its folder") };
+    assert!(told.contains("see_all_work"));
+    let tools = |id: &str| {
+        let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        w.runtime.use_tools(&w.runtime.session(id).unwrap(), &list).unwrap().to_string()
+    };
+    assert!(tools("alone").contains("see_all_work") && tools("alone").contains("every project and every agent"));
+
+    let tester = w.helper("Tester");
+    for id in [LEAD, &tester] {
+        assert!(!tools(id).contains("see_all_work"));
+        let (text, failed) = w.calls(id, "see_all_work", json!({}));
+        assert!(failed && text.contains("There is no tool"), "{text}");
+    }
+    w.calls(&tester, "ask_person", json!({ "question": "Which port?" }));
+    let (all, failed) = w.calls("alone", "see_all_work", json!({}));
+    assert!(!failed && all.contains("# Waits for the person: 1\n- **Tester**") && all.contains("Asks: Which port?"), "{all}");
+    assert!(all.contains("# At work: 1\n- **Backend**") && all.contains("less than a minute ago: Change the sign-in"), "{all}");
+    assert!(!all.contains("**Plan**"), "it knows about itself: {all}");
+    let (one, failed) = w.calls("alone", "look_at_agent", json!({ "agent": "tester" }));
+    assert!(!failed && one.contains("helper of Backend") && one.contains("Lead to Tester: Part of Tester"), "{one}");
+    assert!(w.calls("alone", "look_at_agent", json!({ "agent": "Plan" })).0.contains("That is you"));
+
+    // What it brings in works for it, and is told what it needs.
+    w.looks("alone");
+    assert!(!w.calls("alone", "create_helper", part("Reader", json!({}))).1);
+    let reader = members(&w.db, "alone").unwrap()[1].id.clone();
+    let Reply::Context(told) = w.report(&reader, "SessionStart", json!({})) else { panic!("it is told about the folder") };
+    assert!(!told.contains("see_all_work") && !tools(&reader).contains("see_all_work"));
 }
 
 /// Puts the project under Git, so that changes are counted from the lead's next task on.

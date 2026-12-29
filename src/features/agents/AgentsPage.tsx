@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, Choice } from "../../components/Controls";
+import { Choice } from "../../components/Controls";
 import { Notice } from "../../components/Notice";
 import { Page } from "../../components/Page";
 import { useAction } from "../../hooks/useAction";
@@ -17,8 +17,9 @@ import { FirstSteps } from "./FirstSteps";
 
 export function AgentsPage() {
   const { data: agents, error } = useLive(listAgents, "agents:changed");
-  const { agentId, newTask, open, openAgent, openNewTask } = useNavigation();
+  const { agentId, file, newTask, open, openAgent } = useNavigation();
   const action = useAction();
+  const [tries, setTries] = useState(0);
 
   const opened = agents?.find((agent) => agent.id === agentId);
   if (agents && opened) {
@@ -30,6 +31,7 @@ export function AgentsPage() {
         agent={lead}
         helpers={agents.filter((agent) => agent.leadId === lead.id)}
         openedId={opened.id}
+        file={file}
         onOpen={openAgent}
         onClose={() => open("agents")}
       />
@@ -46,33 +48,29 @@ export function AgentsPage() {
       try {
         await (task ? assignTask(agent.id, task, files) : startAgent(agent.id, true));
       } catch (cause) {
-        open("agents");
+        setTries((tries) => tries + 1); // What was chosen for it is not for the next one.
         throw cause;
       }
       setDraft(agent.id, "");
       openAgent(agent.id);
     });
-  const problem = action.error && <Notice>{action.error}</Notice>;
-
-  if (newTask) {
-    return (
-      <NewTask agents={agents ?? []} from={newTask.projectId} busy={action.busy} problem={problem} onSubmit={add} />
-    );
-  }
   return (
     <Page
       title="Agents"
       error={error}
-      action={
-        agents &&
-        agents.length > 0 && (
-          <Button primary title="⌘N" onClick={() => openNewTask()}>
-            New task
-          </Button>
+      footer={
+        agents && (
+          <NewTask
+            key={tries}
+            agents={agents}
+            summons={newTask}
+            busy={action.busy}
+            problem={action.error && <Notice>{action.error}</Notice>}
+            onSubmit={add}
+          />
         )
       }
     >
-      {problem}
       {agents?.length === 0 && <FirstSteps />}
       {agents && agents.length > 0 && <FilteredAgents agents={agents} />}
     </Page>
@@ -80,7 +78,11 @@ export function AgentsPage() {
 }
 
 const FILTERS = {
-  project: { label: "All projects", key: (agent: Agent) => agent.projectId, name: (agent: Agent) => agent.projectName },
+  project: {
+    label: "Everything",
+    key: (agent: Agent) => (agent.ownFolder ? "none" : agent.projectId),
+    name: (agent: Agent) => agent.projectName ?? "No project",
+  },
   account: { label: "All accounts", key: (agent: Agent) => agent.accountId, name: (agent: Agent) => agent.accountName },
   status: {
     label: "Any status",

@@ -138,7 +138,7 @@ export type GitStatus =
   | { state: "missing_folder" }
   | { state: "unavailable"; problem: string };
 
-/** Since when changes count: the start of the agent's task, the last commit, or the start of its branch. */
+/** Since when changes count: the start of the agent's task, without what it has pushed, the last commit, or the start of its branch. */
 export type Since = "task" | "commit" | "branch";
 
 export interface Change {
@@ -156,6 +156,8 @@ export type Changes =
       state: "known";
       /** Not always what was asked for: the start of a task is only known if Crewisle saw it. */
       since: Since;
+      /** Something of the task is left out, because it has been pushed. */
+      pushed: boolean;
       /** The first of them, by path. */
       files: Change[];
       count: number;
@@ -185,6 +187,23 @@ export interface Files {
   more: boolean;
 }
 
+/** A file in the folder of a task without a project. */
+export interface MadeFile {
+  path: string;
+  /** In bytes. */
+  size: number;
+  /** When it was last written, in milliseconds since 1970. */
+  changed: number;
+  /** It opens in its own app. Anything else is shown in the Finder. */
+  opens: boolean;
+}
+
+export interface Made {
+  /** The ones written last, the latest first. */
+  files: MadeFile[];
+  count: number;
+}
+
 export type AgentStatus =
   | "idle"
   | "starting"
@@ -198,8 +217,12 @@ export type AgentStatus =
 export interface Agent {
   id: string;
   name: string;
+  /** Always there: a task without a project has a hidden one of its own. */
   projectId: string;
-  projectName: string;
+  /** Null for a task without a project. */
+  projectName: string | null;
+  /** The folder that was made for a task without a project, as people write it. */
+  ownFolder: string | null;
   accountId: string;
   accountName: string;
   provider: Provider;
@@ -275,7 +298,8 @@ export interface Attachment {
 
 export interface AgentDraft {
   name: string;
-  projectId: string;
+  /** Null for a task without a project, which gets a folder of its own. */
+  projectId: string | null;
   accountId: string;
   executionMode: ExecutionMode;
   model: string | null;
@@ -331,7 +355,7 @@ export interface Decision {
   id: string;
   agentId: string;
   agentName: string;
-  projectName: string;
+  projectName: string | null;
   title: string;
   detail: string;
   /** `expired` when the agent went on or ended before an answer. */

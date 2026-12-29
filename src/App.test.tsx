@@ -55,8 +55,7 @@ test("a new task is begun with a shortcut, in the project that is open", async (
   await userEvent.type(task, "Fix");
   fireEvent.keyDown(window, { key: "n", metaKey: true });
   expect(screen.getByLabelText<HTMLTextAreaElement>("Task").value).toBe("Fix");
-  await userEvent.click(screen.getByRole("button", { name: "Talk" }));
-  await screen.findByRole("heading", { name: "Talk" });
+  expect(screen.getByLabelText<HTMLSelectElement>("Project").value).toBe("Talk");
 });
 
 test("a saved setting shows its new value, and tool problems are visible", async () => {

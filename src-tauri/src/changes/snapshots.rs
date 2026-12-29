@@ -47,15 +47,80 @@ impl Snapshots {
         // What was kept for the task before is of no use any more. If this fails, an old start
         // must not pass for the new one either.
         self.delete(agent_id)?;
+        let commit = git::run(folder, &["rev-parse", "--verify", "--quiet", "HEAD"]).unwrap_or_default();
         let tree = self.take(agent_id, folder)?;
-        fs::write(self.root.join(agent_id).join("base"), tree).map_err(|error| error.to_string())
+        let start = format!("{tree}\n{}", commit.trim());
+        fs::write(self.root.join(agent_id).join("base"), start).map_err(|error| error.to_string())
     }
 
     /// The tree from the start of the agent's task, if one was taken.
     pub fn base(&self, agent_id: &str) -> Option<String> {
         let turn = self.turn(agent_id);
         let _turn = lock(&turn.start);
-        fs::read_to_string(self.root.join(agent_id).join("base")).ok()
+        Some(self.start(agent_id)?.0)
+    }
+
+    /// The same, but with what has been pushed since as it was pushed, so that comparing with it
+    /// leaves that out. Also tells whether anything has been.
+    pub fn unpushed(&self, agent_id: &str, folder: &Path) -> Option<(String, bool)> {
+        let turn = self.turn(agent_id);
+        let _turn = lock(&turn.start);
+        let (tree, commit) = self.start(agent_id)?;
+        let start = commit.as_deref().map(|commit| Some(commit).filter(|commit| !commit.is_empty()));
+        let Some((start, pushed)) = start.and_then(|start| Some((start, git::pushed_since(folder, start)?))) else {
+            return Some((tree, false));
+        };
+        // It stays the same until the next push, and is asked for with every file that is opened.
+        let kept = self.root.join(agent_id).join("pushed");
+        if let Some(joined) = fs::read_to_string(&kept).ok().as_deref().and_then(|kept| kept.strip_prefix(&pushed)) {
+            return Some((joined.trim().to_owned(), true));
+        }
+        match self.join(agent_id, folder, &tree, start, &pushed) {
+            Ok(joined) => {
+                let _ = fs::write(kept, format!("{pushed} {joined}"));
+                Some((joined, true))
+            }
+            Err(problem) => {
+                eprintln!("What was pushed could not be left out of the changes: {problem}");
+                Some((tree, false))
+            }
+        }
+    }
+
+    /// The tree and the commit from the start of the task. There is no commit if the repository had
+    /// none, and it is not known for a task that an older Crewisle saw begin.
+    fn start(&self, agent_id: &str) -> Option<(String, Option<String>)> {
+        let kept = fs::read_to_string(self.root.join(agent_id).join("base")).ok()?;
+        Some(match kept.split_once('\n') {
+            Some((tree, commit)) => (tree.to_owned(), Some(commit.to_owned())),
+            None => (kept, None),
+        })
+    }
+
+    /// `tree` with every file that differs between the commits `from` and `to` as it is in `to`.
+    /// What was there before the task and is not committed stays, so it doesn't count as new.
+    fn join(&self, agent_id: &str, folder: &Path, tree: &str, from: Option<&str>, to: &str) -> Result<String, String> {
+        let index = self.root.join(agent_id).join("pushed-index");
+        let git = |arguments: &[&str], input: Option<Vec<u8>>| {
+            let mut command = self.git(agent_id, folder)?;
+            command.env("GIT_INDEX_FILE", &index).args(arguments);
+            git::run_command(command, input)
+        };
+        let from = from.map_or_else(|| git::empty_tree(folder), |from| Ok(format!("{from}^{{tree}}")))?;
+        let differ = ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-relative", &from, &format!("{to}^{{tree}}")];
+        let differ = git(&differ, None)?;
+        // `:<mode> <mode> <id> <id> <status>`, then the path. A file that is gone has the mode 0.
+        let mut parts = differ.split('\0');
+        let mut entries = String::new();
+        while let (Some(about), Some(path)) = (parts.next(), parts.next()) {
+            if let [_, mode, _, id, _] = about.split(' ').collect::<Vec<_>>()[..] {
+                entries += &format!("{mode} {id}\t{path}\0");
+            }
+        }
+        let _ = fs::remove_file(index.with_extension("lock"));
+        git(&["read-tree", tree], None)?;
+        git(&["update-index", "-z", "--index-info"], Some(entries.into_bytes()))?;
+        Ok(git(&["write-tree"], None)?.trim().to_owned())
     }
 
     /// The tree of the folder as it is now.

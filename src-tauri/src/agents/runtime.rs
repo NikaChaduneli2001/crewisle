@@ -34,7 +34,7 @@ use crate::{
     },
     activity::{self, NewEvent},
     changes::Snapshots,
-    cli::{self, Cli, Provider},
+    cli::{self, trust, Cli, Provider},
     database::{now, Db},
     error::{AppError, AppResult},
     events::{ACCOUNTS_CHANGED, ACTIVITY_APPENDED, AGENTS_CHANGED, APPROVALS_CHANGED, MEMORY_CHANGED},
@@ -68,6 +68,16 @@ const MAX_RETRIES: u32 = 20;
 const SNAPSHOT_LIMIT: Duration = Duration::from_secs(2);
 const PASTE_START: &str = "\x1b[200~";
 const GO_ON: &str = "The connection was lost and is back. See what is already done, don't do it again, and go on from there.";
+
+/// What an agent is told that works on a task without a project. With the memory it has to fit into
+/// what the tools take from a hook.
+const OWN_FOLDER: &str = "# Your folder\n\nThis task belongs to no project. The folder you are in was made for it alone, so \
+     don't look for a project in it. Save what the person will want to keep, such as a text, a table or a plan, as files \
+     here with clear names: they see those beside the conversation, Markdown and CSV best. Just answer what is only a \
+     question. Change nothing outside of this folder unless they ask for it.";
+/// Added for one that has the tools of `overview.rs`.
+const SEES_ALL: &str = "You can see what all their other agents do, in any project: see_all_work shows everything, and \
+     look_at_agent one of them in full. Use these when they ask about it.";
 
 type Notify = Box<dyn Fn(&'static str) + Send + Sync>;
 
@@ -120,6 +130,8 @@ pub struct Session {
     effort: Option<Effort>,
     /// Whether to ask the person before a command that destroys something.
     guarded: bool,
+    /// If it works in a folder of its own, where it can change files without asking.
+    bounds: Option<Vec<PathBuf>>,
     token: String,
     terminal: Arc<Terminal>,
     stopping: AtomicBool,
@@ -142,7 +154,13 @@ impl Session {
     }
 
     fn scope(&self) -> Scope<'_> {
-        Scope { project_id: &self.project_id, agent_id: &self.agent_id, session_id: &self.id }
+        Scope { project_id: &self.project_id, agent_id: &self.agent_id, session_id: &self.id, sees_all: self.sees_all() }
+    }
+
+    /// Whether it may look at every project and agent. One that belongs to a project knows only that
+    /// one, and a helper what its lead tells it.
+    pub(super) fn sees_all(&self) -> bool {
+        self.bounds.is_some() && self.lead_id.is_none()
     }
 }
 
@@ -510,6 +528,12 @@ impl Runtime {
             return Err(AppError::Invalid(format!("{} was not found", folder.display())));
         }
 
+        if agent.own_folder.is_some() && agent.provider == Provider::Claude {
+            if let Err(error) = trust::note(&agent.config_dir, &folder) {
+                eprintln!("{} will ask whether its folder can be trusted: {error}", agent.name);
+            }
+        }
+
         let session_id = Uuid::new_v4().to_string();
         let token = Uuid::new_v4().to_string();
         let url = format!("http://127.0.0.1:{port}");
@@ -548,6 +572,8 @@ impl Runtime {
             model: agent.model.clone(),
             effort: agent.effort,
             guarded: start.permissions == Permissions::Destructive,
+            // Claude Code writes its plans down among its own files.
+            bounds: agent.own_folder.is_some().then(|| vec![folder.clone(), agent.config_dir.join("plans")]),
             token,
             terminal,
             stopping: AtomicBool::new(false),
@@ -872,7 +898,14 @@ impl Runtime {
         }
         // Before the conversation is recorded, which would make it look like one to go on with.
         let told = (hook == "SessionStart")
-            .then(|| memory::context::at_start(&self.0.db, &session.scope(), text("session_id"), text("source")));
+            .then(|| memory::context::at_start(&self.0.db, &session.scope(), text("session_id"), text("source")))
+            .map(|memory| {
+                // One that goes on has been told that already.
+                let folder = session.bounds.is_some() && !matches!(text("source"), "resume" | "fork");
+                let about = [(folder, OWN_FOLDER), (folder && session.sees_all(), SEES_ALL)];
+                let about = about.into_iter().filter(|(counts, _)| *counts).map(|(_, text)| text.to_owned());
+                memory.map(|memory| Some(about.chain(memory).collect::<Vec<_>>().join("\n\n")).filter(|told| !told.is_empty()))
+            });
         if first || matches!(hook, "SessionStart" | "UserPromptSubmit") {
             let is_empty = hook == "SessionStart" && matches!(text("source"), "startup" | "clear");
             keep(store::set_conversation(&self.0.db, &session.id, text("session_id"), is_empty));
@@ -982,7 +1015,7 @@ impl Runtime {
                 }
                 lock(&session.live).steps += 1;
                 self.update(session, Status::Running, Some(&describe::activity(tool, input, &session.cwd)));
-                match (destroys(session, tool, payload), session.provider) {
+                match (must_ask(session, tool, payload), session.provider) {
                     (Some(what), Provider::Claude) => return Reply::Ask(what),
                     // Codex can't be told to ask, but it waits for the answer to this.
                     (Some(_), Provider::Codex) => return self.request(session, tool, payload),
@@ -1271,7 +1304,8 @@ impl Runtime {
             id: Uuid::new_v4().to_string(),
             agent_id: session.agent_id.clone(),
             tool: tool.into(),
-            title: destroys(session, tool, payload).map_or(described.title, str::to_owned),
+            // For a file, its name says more than why it is asked about.
+            title: must_ask(session, tool, payload).filter(|_| runs_commands(tool)).map_or(described.title, str::to_owned),
             detail: described.detail,
             reason: input["description"].as_str().map(str::to_owned),
             created_at: now(),
@@ -1517,13 +1551,33 @@ pub fn folder(agent: &Agent) -> AppResult<PathBuf> {
     }
 }
 
-/// What a tool call would destroy, for an agent that has to ask before that.
-fn destroys(session: &Session, tool: &str, payload: &Value) -> Option<&'static str> {
-    let command = payload["tool_input"]["command"].as_str().filter(|_| session.guarded && matches!(tool, "Bash" | "Monitor"))?;
+fn runs_commands(tool: &str) -> bool {
+    matches!(tool, "Bash" | "Monitor")
+}
+
+/// Why an agent has to ask before a tool call: for what it would destroy, or, without a project, for
+/// what it would change outside of its own folder.
+fn must_ask(session: &Session, tool: &str, payload: &Value) -> Option<&'static str> {
+    const OUTSIDE: &str = "Change something outside its folder";
+    if !session.guarded {
+        return None;
+    }
+    let input = &payload["tool_input"];
     // Where the agent's shell is now, which it can change.
     let folder = Path::new(payload["cwd"].as_str().unwrap_or(&session.cwd));
-    let since = DateTime::parse_from_rfc3339(&session.started_at).map_or_else(|_| SystemTime::now(), SystemTime::from);
-    permissions::destroys(command, folder, since)
+    let leaves = |bounds: &Vec<PathBuf>| match input["command"].as_str().filter(|_| runs_commands(tool)) {
+        Some(command) => permissions::leaves(command, folder, bounds),
+        None if describe::edits_files(tool) => {
+            describe::files(input).iter().any(|file| !permissions::is_within(&folder.join(file), bounds))
+        }
+        None => false,
+    };
+    let destroys = || {
+        let command = input["command"].as_str().filter(|_| runs_commands(tool))?;
+        let since = DateTime::parse_from_rfc3339(&session.started_at).map_or_else(|_| SystemTime::now(), SystemTime::from);
+        permissions::destroys(command, folder, since)
+    };
+    destroys().or_else(|| session.bounds.as_ref().filter(|bounds| leaves(bounds)).map(|_| OUTSIDE))
 }
 
 fn not_running() -> AppError {
@@ -1537,7 +1591,12 @@ fn typeable(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::typeable;
+    use super::{typeable, OWN_FOLDER};
+
+    #[test]
+    fn the_folder_and_the_memory_fit_into_one_answer() {
+        assert!(OWN_FOLDER.len() <= 498, "{}", OWN_FOLDER.len());
+    }
 
     #[test]
     fn instructions_cannot_press_keys() {

@@ -2,8 +2,10 @@ mod attachments;
 #[cfg(test)]
 mod codex_tests;
 mod command;
+mod conversation;
 #[cfg(test)]
 mod live_tests;
+mod overview;
 mod permissions;
 mod process_info;
 mod repeats;
@@ -14,6 +16,7 @@ mod transcript;
 
 use std::path::PathBuf;
 
+use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use tauri::{
     ipc::{Channel, InvokeResponseBody},
@@ -30,7 +33,7 @@ use crate::{
     database::{Database, Db},
     error::{AppError, AppResult},
     events::{announce, ACCOUNTS_CHANGED, AGENTS_CHANGED, MEMORY_CHANGED, PROJECTS_CHANGED},
-    projects::worktree,
+    projects::{own_folder, worktree},
     settings::{self, Effort, ExecutionMode},
     shell::Shells,
     terminal::Size,
@@ -47,7 +50,9 @@ const MAX_DECISIONS: u32 = 500;
 #[serde(rename_all = "camelCase")]
 pub struct Draft {
     name: String,
-    project_id: String,
+    /// Without one it gets a folder of its own.
+    #[serde(default)]
+    project_id: Option<String>,
     account_id: String,
     execution_mode: ExecutionMode,
     #[serde(default)]
@@ -56,27 +61,46 @@ pub struct Draft {
     effort: Option<Effort>,
 }
 
-/// Registers an agent and, in worktree mode, makes its checkout. Nothing is started.
+/// Registers an agent and makes what it works in: its checkout in worktree mode, and without a
+/// project a folder. Nothing is started.
 fn create(db: &Database, data_dir: &DataDir, draft: &Draft) -> AppResult<Agent> {
     let name = validate::name(&draft.name)?;
     validate::model(draft.model.as_deref())?;
-    // With the provider of the account, if that one is assigned to the project.
-    let project: Option<(String, Option<String>)> = {
-        let connection = db.lock()?;
-        let mut statement = connection.prepare(
-            "SELECT path, (SELECT c.provider FROM project_accounts a JOIN accounts c ON c.id = a.account_id
-                           WHERE a.project_id = p.id AND a.account_id = ?2)
-             FROM projects p WHERE id = ?1",
-        )?;
-        let mut rows = statement.query_map([&draft.project_id, &draft.account_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        rows.next().transpose()?
-    };
-    let (path, provider) = project.ok_or_else(|| AppError::Invalid("This project no longer exists".into()))?;
-    let Some(provider) = provider else {
-        return Err(AppError::Invalid("This account is not assigned to the project".into()));
-    };
-    validate::effort(Provider::parse(&provider), draft.effort)?;
+    match &draft.project_id {
+        Some(project_id) => {
+            validate::effort(assigned(db, project_id, &draft.account_id)?, draft.effort)?;
+            create_in(db, data_dir, draft, name, project_id)
+        }
+        None if draft.execution_mode == ExecutionMode::Worktree => {
+            Err(AppError::Invalid("A worktree needs a project".into()))
+        }
+        None => {
+            let sql = "SELECT provider FROM accounts WHERE id = ?1";
+            let provider: Option<String> =
+                db.lock()?.query_row(sql, [&draft.account_id], |row| row.get(0)).optional()?;
+            let provider = provider.ok_or_else(|| AppError::Invalid("This account no longer exists".into()))?;
+            validate::effort(Provider::parse(&provider), draft.effort)?;
+            let place = own_folder::make(db, &data_dir.tasks(), name)?;
+            create_in(db, data_dir, draft, name, &place).inspect_err(|_| drop(own_folder::leave(db, &place)))
+        }
+    }
+}
 
+/// The provider of an account that may be used in a project.
+fn assigned(db: &Database, project_id: &str, account_id: &str) -> AppResult<Provider> {
+    let sql = "SELECT (SELECT c.provider FROM project_accounts a JOIN accounts c ON c.id = a.account_id
+                       WHERE a.project_id = p.id AND a.account_id = ?2)
+               FROM projects p WHERE id = ?1";
+    let found: Option<Option<String>> =
+        db.lock()?.query_row(sql, [project_id, account_id], |row| row.get(0)).optional()?;
+    let provider = found.ok_or_else(|| AppError::Invalid("This project no longer exists".into()))?;
+    let provider = provider.ok_or_else(|| AppError::Invalid("This account is not assigned to the project".into()))?;
+    Ok(Provider::parse(&provider))
+}
+
+fn create_in(db: &Database, data_dir: &DataDir, draft: &Draft, name: &str, project_id: &str) -> AppResult<Agent> {
+    let path: String =
+        db.lock()?.query_row("SELECT path FROM projects WHERE id = ?1", [project_id], |row| row.get(0))?;
     let id = Uuid::new_v4().to_string();
     let project_path = PathBuf::from(path);
     let root = data_dir.worktrees().join(&id);
@@ -91,7 +115,7 @@ fn create(db: &Database, data_dir: &DataDir, draft: &Draft) -> AppResult<Agent> 
         &NewAgent {
             id: &id,
             name,
-            project_id: &draft.project_id,
+            project_id,
             account_id: &draft.account_id,
             execution_mode: draft.execution_mode.as_str(),
             model: draft.model.as_deref(),
@@ -149,7 +173,8 @@ fn assign(db: &Database, runtime: &Runtime, id: &str, task: &str, files: &[Strin
 
 /// Stops an agent and forgets it, along with those it brought in. Its worktree goes only if
 /// everything in it is committed; `keep_files` leaves the worktree where it is instead. One that
-/// was brought in works in the worktree of its lead, so that stays.
+/// was brought in works in the worktree of its lead, so that stays. So does a folder of its own with
+/// what is in it.
 fn remove(db: &Database, runtime: &Runtime, id: &str, keep_files: bool) -> AppResult<()> {
     let agent = store::get(db, id)?;
     runtime.stop(id)?;
@@ -166,7 +191,7 @@ fn remove(db: &Database, runtime: &Runtime, id: &str, keep_files: bool) -> AppRe
         store::delete(db, &agent.id)?;
         runtime.forget(&agent.id);
     }
-    Ok(())
+    own_folder::leave(db, &agent.project_id)
 }
 
 pub fn list(db: &Database, runtime: &Runtime) -> AppResult<Vec<Agent>> {
@@ -416,7 +441,7 @@ mod tests {
     }
 
     fn draft(account_id: &str, execution_mode: ExecutionMode) -> Draft {
-        let (name, project_id, account_id) = ("Fix login".into(), "p1".into(), account_id.into());
+        let (name, project_id, account_id) = ("Fix login".into(), Some("p1".into()), account_id.into());
         Draft { name, project_id, account_id, execution_mode, model: None, effort: None }
     }
 
@@ -451,6 +476,79 @@ mod tests {
         let w = world();
         assert!(create(&w.db, &w.data_dir, &draft("a2", ExecutionMode::Worktree)).is_err());
         assert!(!w.data_dir.worktrees().exists());
+    }
+
+    #[test]
+    fn a_task_without_a_project_has_a_folder_of_its_own() {
+        let w = world();
+        let without = |mode| Draft { project_id: None, ..draft("a2", mode) };
+        assert!(create(&w.db, &w.data_dir, &without(ExecutionMode::Worktree)).is_err());
+        assert!(create(&w.db, &w.data_dir, &Draft { project_id: None, ..draft("gone", ExecutionMode::Shared) }).is_err());
+        assert!(!w.data_dir.tasks().exists(), "a refused one leaves nothing");
+
+        let agent = create(&w.db, &w.data_dir, &without(ExecutionMode::Shared)).unwrap();
+        let folder = runtime::folder(&agent).unwrap();
+        assert_eq!(folder, fs::canonicalize(w.data_dir.tasks()).unwrap().join("Fix login"));
+        assert_eq!((agent.project_name, agent.own_folder), (None, Some(folder.display().to_string())));
+        let listed = || -> Vec<String> {
+            let connection = w.db.lock().unwrap();
+            let mut statement = connection.prepare("SELECT name FROM projects WHERE NOT for_task ORDER BY name").unwrap();
+            let names = statement.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+            names
+        };
+        assert_eq!(listed(), ["P"]);
+
+        // It becomes a project where it is, for those who work there.
+        assert!(own_folder::make_project(&w.db, &agent.project_id).unwrap());
+        assert!(!own_folder::make_project(&w.db, &agent.project_id).unwrap());
+        assert_eq!(listed(), ["Fix login", "P"]);
+        let kept = store::get(&w.db, &agent.id).unwrap();
+        assert_eq!((kept.project_name.as_deref(), &kept.own_folder), (Some("Fix login"), &None));
+        create(&w.db, &w.data_dir, &Draft { project_id: Some(agent.project_id), ..draft("a2", ExecutionMode::Shared) }).unwrap();
+        remove(&w.db, &w.runtime, &agent.id, false).unwrap();
+        assert_eq!(listed(), ["Fix login", "P"], "a project stays without its agents");
+
+        let other = create(&w.db, &w.data_dir, &without(ExecutionMode::Shared)).unwrap();
+        let folder = runtime::folder(&other).unwrap();
+        fs::write(folder.join("Plan.md"), "# Plan").unwrap();
+        remove(&w.db, &w.runtime, &other.id, false).unwrap();
+        assert!(folder.join("Plan.md").exists());
+        assert_eq!(listed().len(), 2);
+    }
+
+    #[test]
+    fn an_agent_with_its_own_folder_is_told_so_and_asks_before_it_leaves_it() {
+        let w = world();
+        has_tool(&w);
+        settings::update(&w.db, json!({ "permissions": "destructive" }).as_object().unwrap().clone()).unwrap();
+        let id = create(&w.db, &w.data_dir, &Draft { project_id: None, ..draft("a1", ExecutionMode::Shared) }).unwrap().id;
+        start(&w.db, &w.runtime, &id, true, None).unwrap();
+        let session = w.runtime.session(&id).unwrap();
+        let begins = |source: &str| {
+            match w.runtime.report(&session, &json!({ "hook_event_name": "SessionStart", "session_id": "c", "source": source })) {
+                Reply::Context(text) => text,
+                _ => String::new(),
+            }
+        };
+        assert!(begins("startup").starts_with("# Your folder"));
+        assert_eq!(begins("resume"), "");
+        let asks = |tool: &str, input: serde_json::Value| {
+            let call = json!({ "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": input, "cwd": session.cwd });
+            matches!(w.runtime.report(&session, &call), Reply::Ask(_))
+        };
+        let write = |path: &str| asks("Write", json!({ "file_path": path, "content": "x" }));
+        assert!(!write("Plan.md") && !write(&format!("{}/a/Plan.md", session.cwd)) && !write("/a1/plans/x.md"));
+        assert!(write("/Users/Shared/Plan.md") && write("/a1/settings.json"));
+        assert!(asks("Bash", json!({ "command": "echo a >> /etc/hosts" })));
+        assert!(!asks("Bash", json!({ "command": "echo a >> notes.md && cat /etc/hosts" })));
+        assert!(!asks("Read", json!({ "file_path": "/etc/hosts" })));
+
+        let elsewhere = create(&w.db, &w.data_dir, &draft("a1", ExecutionMode::Shared)).unwrap().id;
+        start(&w.db, &w.runtime, &elsewhere, true, None).unwrap();
+        let session = w.runtime.session(&elsewhere).unwrap();
+        let call = json!({ "hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": { "file_path": "/Users/Shared/a" } });
+        assert!(matches!(w.runtime.report(&session, &call), Reply::Received), "in a project it stays as it was");
+        w.runtime.stop_all();
     }
 
     /// Puts something in the place of Claude Code that does nothing by itself.

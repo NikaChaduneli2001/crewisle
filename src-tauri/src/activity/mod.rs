@@ -125,7 +125,7 @@ fn list(
     let connection = db.lock()?;
     let kinds = topic.map_or(String::new(), |topic| format!("AND e.kind IN ({})", topic.kinds()));
     let mut statement = connection.prepare(&format!(
-        "SELECT e.id, e.kind, e.certainty, e.summary, p.name, a.name, e.created_at, a.id
+        "SELECT e.id, e.kind, e.certainty, e.summary, iif(p.for_task, NULL, p.name), a.name, e.created_at, a.id
          FROM agent_events e
          LEFT JOIN projects p ON p.id = e.project_id
          LEFT JOIN agents a ON a.id = e.agent_id
@@ -145,6 +145,12 @@ fn list(
         })
     })?;
     Ok(events.collect::<Result<_, _>>()?)
+}
+
+/// When an agent did what, the latest first.
+pub fn latest(db: &Database, agent_id: &str, limit: u32) -> AppResult<Vec<(String, String)>> {
+    let events = list(db, limit, None, Some(agent_id), None)?;
+    Ok(events.into_iter().map(|event| (event.created_at, event.summary)).collect())
 }
 
 #[tauri::command(async)]

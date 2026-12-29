@@ -1,5 +1,5 @@
 import { open as chooseFolder } from "@tauri-apps/plugin-dialog";
-import { Check } from "lucide-react";
+import { Check, FolderClosed } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "../../components/Controls";
 import { Notice } from "../../components/Notice";
@@ -8,7 +8,6 @@ import { useLive } from "../../hooks/useLive";
 import { addProject, listAccounts, listProjects } from "../../services/backend";
 import { useNavigation } from "../../store/navigation";
 
-const COUNTS = ["One step", "Two steps", "Three steps"];
 
 /** What is still needed before there can be an agent, in its order. */
 export function FirstSteps() {
@@ -23,22 +22,21 @@ export function FirstSteps() {
     const path = await chooseFolder({ title: "Choose a project folder", directory: true, multiple: false });
     if (path) await run(() => addProject(path));
   };
-  const done = [!!signedIn, projects.length > 0];
-  const next = done.indexOf(false); // -1 when both are done.
-  const left = done.filter((it) => !it).length;
 
   return (
     <div className="mx-auto max-w-[660px] pt-8">
-      <h2 className="px-1.5 font-round text-[30px] font-semibold tracking-tight">{COUNTS[left]} to an agent</h2>
+      <h2 className="px-1.5 font-round text-[30px] font-semibold tracking-tight">
+        {signedIn ? "One step" : "Two steps"} to an agent
+      </h2>
       <p className="mt-2 mb-7 max-w-prose px-1.5 text-[14px] text-muted">
-        An agent is a session of Claude Code or Codex with its own terminal, working in one project with one account.
+        An agent is a session of Claude Code or Codex with its own terminal, working in one folder with one account.
         You can run several at once.
       </p>
       {error && <Notice>{error}</Notice>}
       <ol className="divide-y divide-line border-y border-line">
         <Step
           number={1}
-          done={done[0]}
+          done={!!signedIn}
           title="Add an account"
           text={
             signedIn
@@ -48,30 +46,35 @@ export function FirstSteps() {
                 : "Claude or ChatGPT. You sign in on their own page"
           }
         >
-          {!done[0] && (
-            <Button primary={next === 0} onClick={() => open("accounts")}>
+          {!signedIn && (
+            <Button primary onClick={() => open("accounts")}>
               Open Accounts
             </Button>
           )}
         </Step>
         <Step
           number={2}
-          done={done[1]}
-          title="Choose a project folder"
-          text={projects[0]?.name ?? "Nothing in it changes until an agent works there"}
+          title="Say what should be done"
+          text="Anything: to compare, to plan, to write. The agent starts at once"
         >
-          {!done[1] && (
-            <Button primary={next === 1} disabled={busy} onClick={() => void add()}>
-              Choose a folder
-            </Button>
-          )}
-        </Step>
-        <Step number={3} title="Say what should be done" text="The agent starts at once, in its own terminal">
-          <Button primary={next === -1} disabled={next !== -1} onClick={() => openNewTask()}>
+          <Button primary={!!signedIn} disabled={!signedIn} onClick={() => openNewTask()}>
             New task
           </Button>
         </Step>
       </ol>
+      <div className="flex items-center gap-4 px-1.5 py-3.5">
+        <span className="grid size-7 shrink-0 place-items-center text-faint">
+          <FolderClosed size={17} aria-hidden />
+        </span>
+        <p className="min-w-0 flex-1 text-muted">
+          {projects.length > 0
+            ? `${projects[0]!.name} is there to choose when you write a task.`
+            : "To work on something you already have, choose its folder too."}
+        </p>
+        <Button disabled={busy} onClick={() => void add()}>
+          Choose a folder
+        </Button>
+      </div>
     </div>
   );
 }
