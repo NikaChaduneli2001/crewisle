@@ -123,7 +123,7 @@ export const change = (path: string, extra: Partial<Change> = {}): Change => ({
 
 export const changes = (...files: Change[]): Changes => {
   const sum = (key: "added" | "removed") => files.reduce((all, file) => all + (file[key] ?? 0), 0);
-  return { state: "known", since: "task", pushed: false, files, count: files.length, added: sum("added"), removed: sum("removed") };
+  return { state: "known", since: "task", leftOut: null, files, count: files.length, added: sum("added"), removed: sum("removed") };
 };
 
 /** The later in the list, the older it is. */

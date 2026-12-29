@@ -125,9 +125,13 @@ impl World {
         git::run(self.folder(), &["push", "origin", "HEAD"]).unwrap();
     }
 
-    fn pushed(&self) -> bool {
+    fn git(&self, arguments: &[&str]) {
+        git::run(self.folder(), arguments).unwrap();
+    }
+
+    fn left_out(&self) -> Option<LeftOut> {
         match list(&self.snapshots, &self.agent, self.folder(), Since::Task).unwrap() {
-            Changes::Known { pushed, .. } => pushed,
+            Changes::Known { left_out, .. } => left_out,
             Changes::NotRepository => panic!("it is a repository"),
         }
     }
@@ -149,9 +153,9 @@ fn what_a_task_has_pushed_is_done_with() {
     let all = ["M a.txt +1 -1", "R moved.txt +0 -0", "A new.txt +1 -0"];
     assert_eq!(w.short(Since::Task), all);
     commit(w.folder(), "second");
-    assert_eq!((w.short(Since::Task), w.pushed()), (all.map(String::from).to_vec(), false), "a commit is not enough");
+    assert_eq!((w.short(Since::Task), w.left_out()), (all.map(String::from).to_vec(), None), "a commit is not enough");
     w.push();
-    assert_eq!((w.short(Since::Task), w.pushed()), (vec![], true));
+    assert_eq!((w.short(Since::Task), w.left_out()), (vec![], Some(LeftOut::Pushed)));
     assert_eq!(w.whole_task(), 3, "whoever is asked to look at it still hears of all");
 
     // What comes after it is compared with what was pushed.
@@ -177,7 +181,7 @@ fn a_push_does_not_make_what_was_there_before_the_agents() {
     w.write("notes.txt", "mine\n");
     w.begin();
     w.push();
-    assert_eq!((w.short(Since::Task), w.pushed()), (vec![], false), "nothing of the task is pushed");
+    assert_eq!((w.short(Since::Task), w.left_out()), (vec![], None), "nothing of the task is pushed");
 
     w.write("a.txt", "agent\n");
     w.write("b.txt", "agent\n");
@@ -185,7 +189,7 @@ fn a_push_does_not_make_what_was_there_before_the_agents() {
     own(&["add", "a.txt"]);
     own(&["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "part"]);
     w.push();
-    assert_eq!((w.short(Since::Task), w.pushed()), (vec!["A b.txt +1 -0".into()], true));
+    assert_eq!((w.short(Since::Task), w.left_out()), (vec!["A b.txt +1 -0".into()], Some(LeftOut::Pushed)));
     // That the agent undid what the person had not committed must still be seen.
     own(&["checkout", "--", "old.txt"]);
     assert_eq!(w.short(Since::Task), ["A b.txt +1 -0", "M old.txt +6 -1"]);
@@ -231,7 +235,7 @@ fn a_push_is_seen_from_a_folder_inside_the_repository() {
     fs::write(root.join("app/ფაილი.txt"), "1\n").unwrap();
     commit(&root, "both");
     w.push();
-    assert_eq!((w.short(Since::Task), w.pushed()), (vec![], true));
+    assert_eq!((w.short(Since::Task), w.left_out()), (vec![], Some(LeftOut::Pushed)));
     fs::write(root.join("app/code.txt"), "3\n").unwrap();
     assert_eq!(w.read(Since::Task, "code.txt"), (text("2\n"), text("3\n")));
     assert_eq!(w.short(Since::Task), ["M code.txt +1 -1"]);
@@ -251,18 +255,126 @@ fn what_a_snapshot_leaves_out_is_not_called_deleted() {
     assert_eq!(w.short(Since::Commit), [""; 0]);
 }
 
+/// A commit from long before the task. Git counts in seconds, and a test takes less than one.
+fn commit_early(folder: &Path) {
+    git::run(folder, &["add", "-A"]).unwrap();
+    let mut command = git::command(folder).unwrap();
+    command
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "early"])
+        .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z");
+    git::run_command(command, None).unwrap();
+}
+
 #[test]
-fn a_task_that_an_older_crewisle_saw_begin_stays_whole() {
+fn what_makes_another_branch_differ_is_not_the_agents() {
+    let w = world(true);
+    w.remote();
+    w.push();
+    // One branch is behind, and another has commits that were never pushed.
+    w.git(&["checkout", "-b", "aside"]);
+    w.write("aside.txt", "x\n");
+    commit_early(w.folder());
+    w.git(&["checkout", "main"]);
+    w.git(&["branch", "behind"]);
+    w.write("a.txt", "one\n2\nthree\n");
+    commit_early(w.folder());
+
+    w.begin();
+    w.write("mine.txt", "x\n");
+    let mine = ["A mine.txt +1 -0"];
+    assert_eq!((w.short(Since::Task), w.left_out()), (mine.map(String::from).to_vec(), None));
+    commit(w.folder(), "second");
+    assert_eq!(w.short(Since::Task), mine);
+    for branch in ["behind", "aside"] {
+        w.git(&["checkout", branch]);
+        assert_eq!((w.short(Since::Task), w.left_out()), (vec![], Some(LeftOut::Elsewhere)), "{branch}");
+        assert_eq!(w.whole_task(), 0, "{branch}");
+    }
+    // What is done there counts, and is compared with that branch.
+    w.write("a.txt", "one\ntwo\n3\n");
+    assert_eq!(w.short(Since::Task), ["M a.txt +1 -1"]);
+    assert_eq!(w.read(Since::Task, "a.txt"), (text("one\ntwo\nthree\n"), text("one\ntwo\n3\n")));
+    commit(w.folder(), "third");
+    assert_eq!((w.short(Since::Task), w.whole_task()), (vec!["M a.txt +1 -1".into()], 1), "it is not pushed");
+    w.push();
+    assert_eq!((w.short(Since::Task), w.whole_task()), (vec![], 1));
+    w.git(&["checkout", "main"]);
+    assert_eq!(w.short(Since::Task), mine, "it is still there, and not pushed");
+}
+
+#[test]
+fn what_was_not_committed_before_a_task_can_stay_behind_with_a_branch() {
+    let w = world(true);
+    w.write("a.txt", "early\n");
+    w.write("early.txt", "early\n");
+    fs::remove_file(w.folder().join("old.txt")).unwrap();
+    w.begin();
+    // The agent makes a branch of its own. What was there before is still not its work.
+    w.git(&["checkout", "-b", "own"]);
+    assert_eq!((w.short(Since::Task), w.left_out()), (vec![], None));
+    w.write("a.txt", "early\nagent\n");
+    assert_eq!(w.short(Since::Task), ["M a.txt +1 -0"]);
+    commit(w.folder(), "all");
+    assert_eq!((w.short(Since::Task), w.whole_task()), (vec!["M a.txt +1 -0".into()], 1));
+    // All of it stays there, so nothing of it was undone here.
+    w.git(&["checkout", "main"]);
+    assert_eq!((w.short(Since::Task), w.left_out()), (vec![], Some(LeftOut::Elsewhere)));
+    w.git(&["checkout", "own"]);
+    assert_eq!(w.short(Since::Task), ["M a.txt +1 -0"]);
+}
+
+#[test]
+fn what_was_not_committed_can_come_along_to_another_branch() {
+    let w = world(true);
+    w.git(&["checkout", "-b", "other"]);
+    w.write("other.txt", "x\n");
+    commit_early(w.folder());
+    w.git(&["checkout", "main"]);
+    w.write("a.txt", "early\n");
+    w.write("early.txt", "early\n");
+    fs::remove_file(w.folder().join("old.txt")).unwrap();
+    w.begin();
+    w.git(&["checkout", "other"]);
+    assert_eq!((w.short(Since::Task), w.left_out()), (vec![], Some(LeftOut::Elsewhere)));
+    w.write("early.txt", "early\nagent\n");
+    assert_eq!(w.short(Since::Task), ["M early.txt +1 -0"]);
+}
+
+#[test]
+fn a_task_that_an_older_crewisle_saw_begin_is_no_different() {
+    let w = world(true);
+    w.remote();
+    w.git(&["checkout", "-b", "other"]);
+    w.write("other.txt", "x\n");
+    commit_early(w.folder());
+    w.git(&["checkout", "main"]);
+    w.begin();
+    let kept = w.dir.path().join("snapshots/x/base");
+    let tree = fs::read_to_string(&kept).unwrap().lines().next().unwrap().to_owned();
+    fs::write(&kept, &tree).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    w.write("a.txt", "2\n");
+    commit(w.folder(), "second");
+    assert_eq!(w.short(Since::Task), ["M a.txt +1 -3"]);
+    w.push();
+    assert_eq!(w.short(Since::Task), [""; 0]);
+    w.git(&["checkout", "other"]);
+    assert_eq!(w.short(Since::Task), [""; 0]);
+}
+
+#[test]
+fn without_a_memory_of_what_was_checked_out_an_older_task_stays_whole() {
     let w = world(true);
     w.remote();
     w.begin();
     let kept = w.dir.path().join("snapshots/x/base");
     let tree = fs::read_to_string(&kept).unwrap().lines().next().unwrap().to_owned();
     fs::write(&kept, &tree).unwrap();
+    fs::remove_dir_all(w.folder().join(".git/logs")).unwrap();
+    w.git(&["config", "core.logAllRefUpdates", "false"]);
     w.write("a.txt", "2\n");
     commit(w.folder(), "second");
     w.push();
-    assert_eq!(w.snapshots.base("x"), Some(tree));
     assert_eq!(w.short(Since::Task), ["M a.txt +1 -3"]);
 }
 

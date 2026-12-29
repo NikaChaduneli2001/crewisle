@@ -15,7 +15,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-pub use snapshots::Snapshots;
+pub use snapshots::{LeftOut, Snapshots};
 
 use crate::{
     agents::{self, Agent, Runtime},
@@ -36,7 +36,7 @@ const NOT_CODE: [&str; 4] = [".git", "node_modules", "target", ".venv"];
 #[serde(rename_all = "snake_case")]
 pub enum Since {
     /// The start of the agent's task, whether or not it has committed since. What it has pushed is
-    /// done with and does not count any more.
+    /// done with and does not count any more, and neither does what is on another branch.
     Task,
     Commit,
     /// Where the agent's own branch began.
@@ -49,8 +49,8 @@ pub enum Changes {
     Known {
         /// Not always what was asked for: the start of a task is only known if Crewisle saw it.
         since: Since,
-        /// Whether something is left out because it has been pushed since.
-        pushed: bool,
+        /// Why something of the task is left out, if it is.
+        left_out: Option<LeftOut>,
         /// The first of them, by path.
         files: Vec<Change>,
         count: usize,
@@ -153,26 +153,26 @@ fn is_no_repository(problem: &str) -> bool {
 struct Base {
     since: Since,
     tree: String,
-    pushed: bool,
+    left_out: Option<LeftOut>,
 }
 
 fn base(snapshots: &Snapshots, agent: &Agent, folder: &Path, since: Since) -> AppResult<Base> {
     let tree = |of: &str| git::run(folder, &["rev-parse", "--verify", "--quiet", &format!("{of}^{{tree}}")]);
     let known = match since {
-        Since::Task => snapshots.unpushed(&agent.id, folder),
+        Since::Task => snapshots.before(&agent.id, folder),
         Since::Branch if agent.worktree_path.is_some() => git::run(&agent.project_path, &["rev-parse", "HEAD"])
             .and_then(|project| git::run(folder, &["merge-base", "HEAD", project.trim()]))
             .and_then(|fork| tree(fork.trim()))
             .ok()
-            .map(|tree| (tree, false)),
+            .map(|tree| (tree, None)),
         _ => None,
     };
-    if let Some((tree, pushed)) = known {
-        return Ok(Base { since, tree: tree.trim().to_owned(), pushed });
+    if let Some((tree, left_out)) = known {
+        return Ok(Base { since, tree: tree.trim().to_owned(), left_out });
     }
     // Without a commit everything is new.
     let last = tree("HEAD").or_else(|_| git::empty_tree(folder)).map_err(AppError::Tool)?;
-    Ok(Base { since: Since::Commit, tree: last.trim().to_owned(), pushed: false })
+    Ok(Base { since: Since::Commit, tree: last.trim().to_owned(), left_out: None })
 }
 
 fn list(snapshots: &Snapshots, agent: &Agent, folder: &Path, since: Since) -> AppResult<Changes> {
@@ -181,11 +181,11 @@ fn list(snapshots: &Snapshots, agent: &Agent, folder: &Path, since: Since) -> Ap
         Err(problem) if is_no_repository(&problem) => return Ok(Changes::NotRepository),
         Err(problem) => return Err(AppError::Tool(format!("The changes could not be read: {problem}"))),
     };
-    let Base { since, tree, pushed } = base(snapshots, agent, folder, since)?;
+    let Base { since, tree, left_out } = base(snapshots, agent, folder, since)?;
     let mut files = compare(snapshots, agent, folder, &tree, &now).map_err(AppError::Tool)?;
     let (count, added, removed) = (files.len(), sum(&files, |file| file.added), sum(&files, |file| file.removed));
     files.truncate(MAX_CHANGES);
-    Ok(Changes::Known { since, pushed, files, count, added, removed })
+    Ok(Changes::Known { since, left_out, files, count, added, removed })
 }
 
 fn sum(files: &[Change], lines: fn(&Change) -> Option<u64>) -> u64 {
@@ -207,7 +207,7 @@ fn compare(snapshots: &Snapshots, agent: &Agent, folder: &Path, before: &str, no
 /// Unlike in the window, what has been pushed counts: another agent may be asked to look at it.
 /// Nothing if that is not known, as without Git.
 pub fn since_task(snapshots: &Snapshots, agent: &Agent, folder: &Path) -> Option<(Vec<Change>, u64)> {
-    let start = snapshots.base(&agent.id)?;
+    let start = snapshots.before_all(&agent.id, folder)?;
     let now = snapshots.now(&agent.id, folder).ok()?;
     let mut files = compare(snapshots, agent, folder, &start, &now).ok()?;
     let lines = sum(&files, |file| file.added) + sum(&files, |file| file.removed);

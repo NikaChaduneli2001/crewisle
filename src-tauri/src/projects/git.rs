@@ -95,18 +95,40 @@ pub fn is_untracked(path: &Path) -> bool {
     run(folder, &["--literal-pathspecs", "ls-files", "--", &name]).is_ok_and(|tracked| tracked.is_empty())
 }
 
-/// The newest commit of the checked out branch that a remote has and `start` does not contain, as
-/// after a push. This is what the repository remembers of its remotes; none of them is asked.
-/// Without a `start` there was no commit yet.
-pub fn pushed_since(path: &Path, start: Option<&str>) -> Option<String> {
-    let known: Vec<_> = start.into_iter().chain(["--remotes"]).collect();
-    let own = [&["rev-list", "--first-parent", "--parents", "HEAD", "--not"], &known[..]].concat();
-    let newest = match run(path, &own).ok()?.lines().last() {
-        Some(oldest) => oldest.split(' ').nth(1)?.to_owned(),
-        None => run(path, &["rev-parse", "HEAD"]).ok()?.trim().to_owned(),
-    };
-    let was_there = |start| newest == start || run(path, &["merge-base", "--is-ancestor", &newest, start]).is_ok();
-    (!start.is_some_and(was_there)).then_some(newest)
+/// The newest commit of the checked out branch that is none of the work since `start`: a remote has
+/// it, if `remotes` count, or `start` contains it. This is what the repository remembers of its
+/// remotes; none of them is asked. Without a `start` there was no commit yet.
+/// With `begun`, in seconds since 1970, what was committed before that is no such work either.
+pub fn settled(path: &Path, start: Option<&str>, begun: Option<u64>, remotes: bool) -> Option<String> {
+    let begun = begun.map(|begun| format!("--max-age={begun}"));
+    let mut own = vec!["rev-list", "--first-parent", "--parents"];
+    own.extend(begun.as_deref());
+    own.extend(["HEAD", "--not"]);
+    own.extend(start);
+    own.extend(remotes.then_some("--remotes"));
+    match run(path, &own).ok()?.lines().last() {
+        Some(oldest) => Some(oldest.split(' ').nth(1)?.to_owned()),
+        None => Some(run(path, &["rev-parse", "HEAD"]).ok()?.trim().to_owned()),
+    }
+}
+
+/// Whether `commit` is `other` or one that came before it.
+pub fn contains(path: &Path, other: &str, commit: &str) -> bool {
+    commit == other || run(path, &["merge-base", "--is-ancestor", commit, other]).is_ok()
+}
+
+/// When another branch was last checked out, in seconds since 1970, and what Git remembers of it,
+/// which tells it from another one in the same second.
+pub fn last_switch(path: &Path) -> Option<(u64, String)> {
+    let switches = ["log", "-g", "-1", "--no-show-signature", "--grep-reflog=^checkout: moving", "--date=unix", "--format=%gd %gs", "HEAD"];
+    let last = run(path, &switches).ok()?;
+    let (time, about) = last.trim().strip_prefix("HEAD@{")?.split_once("} ")?;
+    Some((time.parse().ok()?, about.to_owned()))
+}
+
+/// The commit that was checked out at a time, in seconds since 1970, if Git remembers that.
+pub fn head_at(path: &Path, time: u64) -> Option<String> {
+    Some(run(path, &["rev-parse", "--verify", "--quiet", &format!("HEAD@{{{time}}}")]).ok()?.trim().to_owned())
 }
 
 /// The tree with nothing in it.

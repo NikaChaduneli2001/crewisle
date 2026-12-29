@@ -11,6 +11,7 @@ const NOTHING = {
   task: { title: "Nothing has changed since this task began", hint: "What the agent changes appears here while it works." },
   commit: { title: "Everything is committed", hint: "What changes from here on appears here." },
   pushed: { title: "Everything is pushed", hint: "What changes from here on appears here." },
+  elsewhere: { title: "Nothing is left here since you changed the branch", hint: "What is pushed, or was done on another branch, does not count here." },
   branch: { title: "Nothing is on this branch yet", hint: "What the agent changes appears here while it works." },
 };
 
@@ -39,7 +40,7 @@ export function ChangesPane({ agentId, changes, layout, chosen, onChoose, onWhol
   }
   if (!known) return null;
   if (known.files.length === 0) {
-    const { title, hint } = NOTHING[known.pushed ? "pushed" : since];
+    const { title, hint } = NOTHING[known.leftOut ?? since];
     return (
       <div className="px-4">
         <Empty title={title}>{hint}</Empty>

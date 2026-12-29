@@ -3,18 +3,75 @@
 //! Crewisle's data, so nothing is added to the project's repository.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::ErrorKind,
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::UNIX_EPOCH,
 };
+
+use serde::Serialize;
 
 use crate::projects::git;
 
 /// A larger file that Git does not know yet is left out, because each version would be copied.
 const MAX_NEW_FILE: u64 = 20 * 1024 * 1024;
+/// Puts files into an index, as `Differing` names them.
+const ENTRIES: [&str; 4] = ["update-index", "--replace", "-z", "--index-info"];
+
+/// Why something of a task is not among its changes any more.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeftOut {
+    Pushed,
+    /// Another branch was checked out since. What was done on the one before stays there.
+    Elsewhere,
+}
+
+/// How things were when a task began.
+struct Start {
+    tree: String,
+    /// Empty if the repository had none yet, and not there if that is not known.
+    commit: Option<String>,
+    /// In seconds since 1970, as Git counts.
+    begun: u64,
+    /// The last time another branch was checked out, if that was since.
+    switched: Option<(u64, String)>,
+}
+
+impl Start {
+    /// The commit up to which all is done with, if that changes what the task is compared with.
+    fn settled(&self, folder: &Path, remotes: bool) -> Option<String> {
+        let start = Some(self.commit.as_deref()?).filter(|commit| !commit.is_empty());
+        let settled = git::settled(folder, start, self.switched.as_ref().map(|_| self.begun), remotes)?;
+        let was_there = || start.is_some_and(|start| git::contains(folder, start, &settled));
+        (self.switched.is_some() || !was_there()).then_some(settled)
+    }
+}
+
+/// A file that is not the same in two trees, with its mode and id in each. Where it is not there,
+/// the mode is 0.
+struct Differing {
+    before: String,
+    after: String,
+    path: String,
+}
+
+impl Differing {
+    fn is_new(&self) -> bool {
+        self.before.starts_with("000000 ")
+    }
+
+    fn before(&self) -> String {
+        format!("{}\t{}\0", self.before, self.path)
+    }
+
+    fn after(&self) -> String {
+        format!("{}\t{}\0", self.after, self.path)
+    }
+}
 
 pub struct Snapshots {
     root: PathBuf,
@@ -53,74 +110,128 @@ impl Snapshots {
         fs::write(self.root.join(agent_id).join("base"), start).map_err(|error| error.to_string())
     }
 
-    /// The tree from the start of the agent's task, if one was taken.
+    /// What the folder is compared with to see what is left of the agent's task: the tree from its
+    /// start, but with what is done with as it is now. That is what has been pushed since, and
+    /// after a switch to another branch also what makes the two branches differ.
+    pub fn before(&self, agent_id: &str, folder: &Path) -> Option<(String, Option<LeftOut>)> {
+        let turn = self.turn(agent_id);
+        let _turn = lock(&turn.start);
+        let start = self.start(agent_id, folder)?;
+        let Some(settled) = start.settled(folder, true) else { return Some((start.tree, None)) };
+        // It stays the same until the next push or switch, and is asked for with every file that is opened.
+        let place = self.root.join(agent_id).join("settled");
+        let name = format!("{settled} {:?}", start.switched);
+        let kept = fs::read_to_string(&place).ok();
+        let kept = kept.as_deref().and_then(|kept| kept.split_once('\n')).filter(|(kept, _)| *kept == name);
+        let joined = match kept {
+            Some((_, joined)) => joined.to_owned(),
+            None => match self.join(agent_id, folder, &start, &settled) {
+                Ok(joined) => {
+                    let _ = fs::write(place, format!("{name}\n{joined}"));
+                    joined
+                }
+                Err(problem) => {
+                    eprintln!("What is done with could not be left out of the changes: {problem}");
+                    return Some((start.tree, None));
+                }
+            },
+        };
+        let left_out = if start.switched.is_none() { LeftOut::Pushed } else { LeftOut::Elsewhere };
+        let is_other = start.switched.is_none() || joined != start.tree;
+        Some((joined, is_other.then_some(left_out)))
+    }
+
+    /// The same for all of the task, whether or not it has been pushed. What another branch has
+    /// that was checked out since is still none of it.
+    pub fn before_all(&self, agent_id: &str, folder: &Path) -> Option<String> {
+        let turn = self.turn(agent_id);
+        let _turn = lock(&turn.start);
+        let start = self.start(agent_id, folder)?;
+        let settled = start.switched.as_ref().and_then(|_| start.settled(folder, false));
+        let joined = settled.and_then(|settled| self.join(agent_id, folder, &start, &settled).ok());
+        Some(joined.unwrap_or(start.tree))
+    }
+
+    /// What is remembered of the start of the agent's task.
+    #[cfg(test)]
     pub fn base(&self, agent_id: &str) -> Option<String> {
-        let turn = self.turn(agent_id);
-        let _turn = lock(&turn.start);
-        Some(self.start(agent_id)?.0)
+        fs::read_to_string(self.root.join(agent_id).join("base")).ok()
     }
 
-    /// The same, but with what has been pushed since as it was pushed, so that comparing with it
-    /// leaves that out. Also tells whether anything has been.
-    pub fn unpushed(&self, agent_id: &str, folder: &Path) -> Option<(String, bool)> {
-        let turn = self.turn(agent_id);
-        let _turn = lock(&turn.start);
-        let (tree, commit) = self.start(agent_id)?;
-        let start = commit.as_deref().map(|commit| Some(commit).filter(|commit| !commit.is_empty()));
-        let Some((start, pushed)) = start.and_then(|start| Some((start, git::pushed_since(folder, start)?))) else {
-            return Some((tree, false));
-        };
-        // It stays the same until the next push, and is asked for with every file that is opened.
-        let kept = self.root.join(agent_id).join("pushed");
-        if let Some(joined) = fs::read_to_string(&kept).ok().as_deref().and_then(|kept| kept.strip_prefix(&pushed)) {
-            return Some((joined.trim().to_owned(), true));
-        }
-        match self.join(agent_id, folder, &tree, start, &pushed) {
-            Ok(joined) => {
-                let _ = fs::write(kept, format!("{pushed} {joined}"));
-                Some((joined, true))
-            }
-            Err(problem) => {
-                eprintln!("What was pushed could not be left out of the changes: {problem}");
-                Some((tree, false))
-            }
-        }
-    }
-
-    /// The tree and the commit from the start of the task. There is no commit if the repository had
-    /// none, and it is not known for a task that an older Crewisle saw begin.
-    fn start(&self, agent_id: &str) -> Option<(String, Option<String>)> {
-        let kept = fs::read_to_string(self.root.join(agent_id).join("base")).ok()?;
-        Some(match kept.split_once('\n') {
+    fn start(&self, agent_id: &str, folder: &Path) -> Option<Start> {
+        let place = self.root.join(agent_id).join("base");
+        let kept = fs::read_to_string(&place).ok()?;
+        let begun = place.metadata().ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
+        let (tree, commit) = match kept.split_once('\n') {
             Some((tree, commit)) => (tree.to_owned(), Some(commit.to_owned())),
-            None => (kept, None),
-        })
+            // An older Crewisle did not write down the commit.
+            None => (kept.trim().to_owned(), git::head_at(folder, begun)),
+        };
+        let switched = git::last_switch(folder).filter(|(time, _)| *time >= begun);
+        Some(Start { tree, commit, begun, switched })
     }
 
-    /// `tree` with every file that differs between the commits `from` and `to` as it is in `to`.
-    /// What was there before the task and is not committed stays, so it doesn't count as new.
-    fn join(&self, agent_id: &str, folder: &Path, tree: &str, from: Option<&str>, to: &str) -> Result<String, String> {
-        let index = self.root.join(agent_id).join("pushed-index");
-        let git = |arguments: &[&str], input: Option<Vec<u8>>| {
-            let mut command = self.git(agent_id, folder)?;
-            command.env("GIT_INDEX_FILE", &index).args(arguments);
-            git::run_command(command, input)
+    /// The tree from the start with what differs between its commit and `to` as it is in `to`. What
+    /// was there before the task and is not committed stays, so it doesn't count as new.
+    fn join(&self, agent_id: &str, folder: &Path, start: &Start, to: &str) -> Result<String, String> {
+        let from = match start.commit.as_deref() {
+            Some(commit) if !commit.is_empty() => format!("{commit}^{{tree}}"),
+            _ => git::empty_tree(folder)?,
         };
-        let from = from.map_or_else(|| git::empty_tree(folder), |from| Ok(format!("{from}^{{tree}}")))?;
-        let differ = ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-relative", &from, &format!("{to}^{{tree}}")];
-        let differ = git(&differ, None)?;
-        // `:<mode> <mode> <id> <id> <status>`, then the path. A file that is gone has the mode 0.
-        let mut parts = differ.split('\0');
-        let mut entries = String::new();
+        let to = format!("{to}^{{tree}}");
+        let git = |arguments: &[&str], input: Option<String>| self.aside(agent_id, folder, arguments, input);
+        let _ = fs::remove_file(self.root.join(agent_id).join("aside-index.lock"));
+        if start.switched.is_none() {
+            let entries = self.differ(agent_id, folder, &from, &to)?.iter().map(Differing::after).collect();
+            git(&["read-tree", &start.tree], None)?;
+            git(&ENTRIES, Some(entries))?;
+        } else {
+            let kept = self.still_there(agent_id, folder, &from, &start.tree, &to)?;
+            git(&["read-tree", &to], None)?;
+            git(&ENTRIES, Some(kept))?;
+        }
+        Ok(git(&["write-tree"], None)?.trim().to_owned())
+    }
+
+    /// What was not committed when the task began, without the files that are now as in `to`. Those
+    /// were left behind with the other branch, so they are not what someone has undone.
+    fn still_there(&self, agent_id: &str, folder: &Path, from: &str, tree: &str, to: &str) -> Result<String, String> {
+        let early: HashSet<_> = self.differ(agent_id, folder, from, tree)?.into_iter().map(|file| file.path).collect();
+        let mut early_ones = self.differ(agent_id, folder, to, tree)?;
+        early_ones.retain(|file| early.contains(&file.path));
+        // Git tells which files are not as in this index, or not there.
+        let index = early_ones.iter().map(|file| if file.is_new() { file.after() } else { file.before() }).collect();
+        self.aside(agent_id, folder, &["read-tree", "--empty"], None)?;
+        self.aside(agent_id, folder, &ENTRIES, Some(index))?;
+        let listed = ["ls-files", "-z", "-t", "--full-name", "--modified", "--deleted"];
+        let listed = self.aside(agent_id, folder, &listed, None)?;
+        let listed: HashSet<_> = listed.split('\0').filter_map(|entry| entry.split_once(' ')).collect();
+        let is_as_in_to = |file: &Differing| match file.is_new() {
+            true => listed.contains(&("R", file.path.as_str())),
+            false => !listed.contains(&("C", file.path.as_str())),
+        };
+        Ok(early_ones.iter().filter(|file| !is_as_in_to(file)).map(Differing::after).collect())
+    }
+
+    fn differ(&self, agent_id: &str, folder: &Path, from: &str, to: &str) -> Result<Vec<Differing>, String> {
+        let differ = ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-relative", from, to];
+        let differ = self.aside(agent_id, folder, &differ, None)?;
+        // `:<mode> <mode> <id> <id> <status>`, then the path.
+        let (mut parts, mut files) = (differ.split('\0'), Vec::new());
         while let (Some(about), Some(path)) = (parts.next(), parts.next()) {
-            if let [_, mode, _, id, _] = about.split(' ').collect::<Vec<_>>()[..] {
-                entries += &format!("{mode} {id}\t{path}\0");
+            if let [before_mode, after_mode, before, after, _] = about.trim_start_matches(':').split(' ').collect::<Vec<_>>()[..] {
+                let (before, after) = (format!("{before_mode} {before}"), format!("{after_mode} {after}"));
+                files.push(Differing { before, after, path: path.to_owned() });
             }
         }
-        let _ = fs::remove_file(index.with_extension("lock"));
-        git(&["read-tree", tree], None)?;
-        git(&["update-index", "-z", "--index-info"], Some(entries.into_bytes()))?;
-        Ok(git(&["write-tree"], None)?.trim().to_owned())
+        Ok(files)
+    }
+
+    /// Runs Git with an index that is only for this, so that the one of the snapshots stays.
+    fn aside(&self, agent_id: &str, folder: &Path, arguments: &[&str], input: Option<String>) -> Result<String, String> {
+        let mut command = self.git(agent_id, folder)?;
+        command.env("GIT_INDEX_FILE", self.root.join(agent_id).join("aside-index")).args(arguments);
+        git::run_command(command, input.map(String::into_bytes))
     }
 
     /// The tree of the folder as it is now.
@@ -244,7 +355,8 @@ mod tests {
         let turn = snapshots.turn("x");
         let _taking = lock(&turn.index);
         let (sender, base) = mpsc::channel();
-        thread::spawn(move || sender.send(snapshots.base("x")));
+        let folder = dir.path().to_owned();
+        thread::spawn(move || sender.send(snapshots.before_all("x", &folder)));
         assert_eq!(base.recv_timeout(Duration::from_secs(10)).unwrap().as_deref(), Some("tree"));
     }
 }

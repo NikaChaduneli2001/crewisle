@@ -138,7 +138,7 @@ export type GitStatus =
   | { state: "missing_folder" }
   | { state: "unavailable"; problem: string };
 
-/** Since when changes count: the start of the agent's task, without what it has pushed, the last commit, or the start of its branch. */
+/** Since when changes count: the start of the agent's task, without what is pushed or on another branch, the last commit, or the start of its branch. */
 export type Since = "task" | "commit" | "branch";
 
 export interface Change {
@@ -156,8 +156,8 @@ export type Changes =
       state: "known";
       /** Not always what was asked for: the start of a task is only known if Crewisle saw it. */
       since: Since;
-      /** Something of the task is left out, because it has been pushed. */
-      pushed: boolean;
+      /** Why something of the task is left out, if it is: it has been pushed, or another branch was checked out. */
+      leftOut: "pushed" | "elsewhere" | null;
       /** The first of them, by path. */
       files: Change[];
       count: number;
