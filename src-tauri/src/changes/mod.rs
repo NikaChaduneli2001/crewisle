@@ -2,7 +2,7 @@
 //! person saves what they changed in one.
 
 pub mod made;
-mod save;
+pub mod save;
 mod snapshots;
 
 use std::{
@@ -25,9 +25,9 @@ use crate::{
 };
 
 /// More than this is no code that someone reads.
-const MAX_TEXT: u64 = 2 * 1024 * 1024;
+pub const MAX_TEXT: u64 = 2 * 1024 * 1024;
 const MAX_CHANGES: usize = 1000;
-const MAX_FILES: usize = 20_000;
+pub const MAX_FILES: usize = 20_000;
 /// Folders that hold what was installed or built, for projects where Git does not say so.
 const NOT_CODE: [&str; 4] = [".git", "node_modules", "target", ".venv"];
 
@@ -111,10 +111,10 @@ impl fmt::Display for Change {
 /// One file before and after.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Sides {
-    before: Content,
-    after: Content,
+    pub before: Content,
+    pub after: Content,
     /// Which state of the file `after` is. Absent for one that is gone or can't be edited here.
-    version: Option<String>,
+    pub version: Option<String>,
 }
 
 /// How many files the person has changed in the window and not saved.
@@ -140,12 +140,12 @@ pub enum Content {
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Files {
-    paths: Vec<String>,
+    pub paths: Vec<String>,
     /// There are more than are listed.
-    more: bool,
+    pub more: bool,
 }
 
-fn is_no_repository(problem: &str) -> bool {
+pub fn is_no_repository(problem: &str) -> bool {
     problem.contains("not a git repository")
 }
 
@@ -193,7 +193,7 @@ fn sum(files: &[Change], lines: fn(&Change) -> Option<u64>) -> u64 {
 }
 
 /// What differs between two trees.
-fn compare(snapshots: &Snapshots, agent: &Agent, folder: &Path, before: &str, now: &str) -> Result<Vec<Change>, String> {
+pub fn compare(snapshots: &Snapshots, agent: &Agent, folder: &Path, before: &str, now: &str) -> Result<Vec<Change>, String> {
     let mut compare = snapshots.git(&agent.id, folder)?;
     compare.args(["diff-tree", "-r", "-z", "-M", "--raw", "--numstat", "--relative", "--no-ext-diff", before, now]);
     let mut files = parse(&git::run_command(compare, None)?);
@@ -263,7 +263,7 @@ fn read(
 }
 
 /// A file as it was in `tree`.
-fn former(snapshots: &Snapshots, agent: &Agent, folder: &Path, tree: &str, path: &str) -> Result<Content, String> {
+pub fn former(snapshots: &Snapshots, agent: &Agent, folder: &Path, tree: &str, path: &str) -> Result<Content, String> {
     let git = |arguments: &[&str]| {
         let mut command = snapshots.git(&agent.id, folder)?;
         command.args(arguments);
@@ -282,7 +282,7 @@ fn former(snapshots: &Snapshots, agent: &Agent, folder: &Path, tree: &str, path:
 }
 
 /// Where a file is, if that is really in the folder.
-fn locate(folder: &Path, path: &str) -> AppResult<PathBuf> {
+pub fn locate(folder: &Path, path: &str) -> AppResult<PathBuf> {
     let is_inside = Path::new(path).components().all(|part| matches!(part, Component::Normal(_)));
     let full = folder.join(path);
     let parent = full.parent().unwrap_or(folder).canonicalize()?;
@@ -292,8 +292,29 @@ fn locate(folder: &Path, path: &str) -> AppResult<PathBuf> {
     Ok(full)
 }
 
+/// Where something new would be, along with the folders on the way there, which are made.
+pub fn prepare(folder: &Path, path: &str) -> AppResult<PathBuf> {
+    let parts: Vec<_> = Path::new(path).components().collect();
+    let is_plain = parts.iter().all(|part| matches!(part, Component::Normal(name) if !name.eq_ignore_ascii_case(".git")));
+    if parts.is_empty() || !is_plain {
+        return Err(AppError::Invalid(format!("“{path}” can't be a name here")));
+    }
+    let full = folder.join(path);
+    let parent = full.parent().unwrap_or(folder);
+    // What is there already must not lead out of the folder, or the new folders would be elsewhere.
+    let known = parent.ancestors().find(|place| place.symlink_metadata().is_ok()).unwrap_or(folder);
+    if !known.canonicalize()?.starts_with(folder.canonicalize()?) {
+        return Err(AppError::Invalid(format!("{path} is not in the agent's folder")));
+    }
+    if !known.is_dir() {
+        return Err(AppError::Invalid(format!("{} is a file", known.strip_prefix(folder).unwrap_or(known).display())));
+    }
+    fs::create_dir_all(parent)?;
+    Ok(full)
+}
+
 /// A file as it is on the disk, and which state that is if it can be edited here.
-fn current(folder: &Path, path: &str) -> AppResult<(Content, Option<String>)> {
+pub fn current(folder: &Path, path: &str) -> AppResult<(Content, Option<String>)> {
     let Ok(about) = folder.join(path).symlink_metadata() else { return Ok((Content::Missing, None)) };
     let full = locate(folder, path)?;
     if about.is_symlink() {
@@ -324,7 +345,7 @@ fn content(text: String) -> Content {
 }
 
 /// The project's files, without those that Git ignores.
-fn files(folder: &Path) -> AppResult<Files> {
+pub fn files(folder: &Path) -> AppResult<Files> {
     let paths = match listed(folder) {
         Ok(paths) => paths,
         Err(problem) if is_no_repository(&problem) => walk(folder),
@@ -400,7 +421,11 @@ pub fn save_file(
     text: String,
     version: Option<String>,
 ) -> AppResult<Option<String>> {
-    save::save(&agents::place(&db, &id)?.1, &path, &text, version.as_deref())
+    let folder = agents::place(&db, &id)?.1;
+    if version.is_none() {
+        prepare(&folder, &path)?; // Its folder can be gone as well.
+    }
+    save::save(&folder, &path, &text, version.as_deref())
 }
 
 /// Only the window knows what is not saved, and quitting asks about it.

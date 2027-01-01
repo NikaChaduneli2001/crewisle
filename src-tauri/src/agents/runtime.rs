@@ -22,6 +22,7 @@ use super::{
     attachments::{self, Attachments},
     command::{Launch, Task},
     permissions, process_info,
+    progress::{self, Progress, Step, Writing},
     repeats::{Outcome, Repeats},
     store::{self, Agent, Status},
     team::{self, Over},
@@ -195,6 +196,7 @@ pub(super) struct Live {
     pub(super) asked: Option<String>,
     /// The command that the person has just allowed, which Codex may ask about once more.
     allowed: Option<String>,
+    progress: Progress,
 }
 
 struct Retry {
@@ -502,8 +504,25 @@ impl Runtime {
         sessions.iter().filter_map(|(agent_id, session)| Some((agent_id.clone(), asks(session)?))).collect()
     }
 
+    /// The steps of an agent's plan, and where it writes.
+    pub fn progress(&self, agent_id: &str) -> (Vec<Step>, Option<Writing>) {
+        let Some(session) = self.running(agent_id) else { return Default::default() };
+        let mut live = lock(&session.live);
+        if !matches!(live.status, Status::Running | Status::WaitingApproval) {
+            live.progress.rest();
+        }
+        (live.progress.steps.clone(), live.progress.writing.clone())
+    }
+
     pub fn is_retrying(&self, agent_id: &str) -> bool {
         self.running(agent_id).is_some_and(|session| lock(&session.live).retry.is_some())
+    }
+
+    /// The ids of the agents that run, by the process of each.
+    pub fn processes(&self) -> HashMap<u32, String> {
+        let sessions = lock(&self.0.sessions);
+        let running = sessions.iter().filter(|(_, session)| !lock(&session.live).ended);
+        running.map(|(agent_id, session)| (session.terminal.pid(), agent_id.clone())).collect()
     }
 
     pub fn connected_count(&self) -> usize {
@@ -599,6 +618,7 @@ impl Runtime {
                 reviewed: false,
                 asked: None,
                 allowed: None,
+                progress: Progress::default(),
             }),
         });
         let pid_start = process_info::started_at(pid);
@@ -899,6 +919,14 @@ impl Runtime {
         if hook != "PermissionRequest" && memory::tools::is_own(tool) {
             return Reply::Received;
         }
+        // So is its plan, which a helper would have for itself.
+        if progress::is_plan(tool) {
+            let result = &payload["tool_response"];
+            if hook == "PostToolUse" && !of_helper && lock(&session.live).progress.plan(tool, input, result) {
+                self.changed(AGENTS_CHANGED);
+            }
+            return Reply::Received;
+        }
         // Before the conversation is recorded, which would make it look like one to go on with.
         let told = (hook == "SessionStart")
             .then(|| memory::context::at_start(&self.0.db, &session.scope(), text("session_id"), text("source")))
@@ -923,7 +951,9 @@ impl Runtime {
             "SessionStart" => {
                 // With an instruction the prompt follows at once. Without one, this is it. It
                 // takes a detour through a command, so work may already have been reported.
-                let is_open = {
+                // A conversation that was only shortened goes on as it was. Claude Code does that
+                // by itself too, long after the agent has finished.
+                let is_open = text("source") != "compact" && {
                     let live = lock(&session.live);
                     live.question.is_none() && !matches!(live.status, Status::Running | Status::WaitingApproval)
                 };
@@ -969,6 +999,7 @@ impl Runtime {
                     }
                     if is_new {
                         live.steps = 0;
+                        live.progress.begin();
                     }
                     (is_new, by_person && !answers && !words.starts_with('/'), live.retries)
                 };
@@ -1021,7 +1052,11 @@ impl Runtime {
                     self.event(session, "tool.blocked", &summary, false);
                     return Reply::Deny(why);
                 }
-                lock(&session.live).steps += 1;
+                {
+                    let mut live = lock(&session.live);
+                    live.steps += 1;
+                    live.progress.touch(tool, input, Path::new(&session.cwd), false);
+                }
                 self.update(session, Status::Running, Some(&describe::activity(tool, input, &session.cwd)));
                 match (must_ask(session, tool, payload), session.provider) {
                     (Some(what), Provider::Claude) => return Reply::Ask(what),
@@ -1046,6 +1081,9 @@ impl Runtime {
             "PermissionRequest" => return self.request(session, tool, payload),
             "PostToolUse" | "PostToolUseFailure" => {
                 self.answered_in_terminal(session, |pending| pending.approval.tool == tool && pending.input == *input);
+                if hook == "PostToolUse" {
+                    lock(&session.live).progress.touch(tool, input, Path::new(&session.cwd), true);
+                }
                 let activity = describe::activity(tool, input, &session.cwd);
                 let (kind, summary) = match describe::answer(tool, input) {
                     _ if hook == "PostToolUseFailure" => ("tool.failed", activity),

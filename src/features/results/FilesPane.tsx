@@ -1,9 +1,9 @@
 import { useMemo } from "react";
 import { Empty } from "../../components/Page";
 import { useUnsaved } from "../../store/edits";
-import { Tree, TREE } from "../code/CodePane";
 import { FilePane } from "../code/FilePane";
 import { folderOf, nameOf } from "../code/tree";
+import { Tree, TREE } from "./FolderTree";
 import { bestOf } from "./kinds";
 import type { MadeState } from "./useMade";
 import { Viewer } from "./Viewer";
@@ -32,7 +32,6 @@ export function FilesPane({ agentId, state, chosen, onChoose, edited, onEdit }: 
       <Tree
         paths={paths}
         more={made.count > made.files.length}
-        changed={NONE}
         unsaved={unsaved}
         shown={shown}
         onChoose={onChoose}
@@ -76,5 +75,3 @@ export function FilesPane({ agentId, state, chosen, onChoose, edited, onEdit }: 
     </>
   );
 }
-
-const NONE = new Map();

@@ -251,6 +251,9 @@ impl Snapshots {
     /// Git in `folder`, which knows the agent's snapshots along with the repository.
     pub fn git(&self, agent_id: &str, folder: &Path) -> Result<Command, String> {
         let own = self.root.join(agent_id);
+        if !own.join("objects/info/alternates").exists() {
+            self.prepare(agent_id, folder)?; // Git takes the folder for no repository without it.
+        }
         let mut command = git::command(folder)?;
         command
             .args(["-c", "core.hooksPath=/dev/null", "-c", "core.safecrlf=false", "-c", "core.splitIndex=false"])

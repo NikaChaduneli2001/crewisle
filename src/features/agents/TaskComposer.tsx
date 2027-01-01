@@ -1,4 +1,4 @@
-import { useState, type ReactNode, type RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 import { Choice } from "../../components/Controls";
 import { assignTask, setAgentEffort, setAgentModel, tellTeam } from "../../services/backend";
 import { useDraft } from "../../store/drafts";
@@ -12,6 +12,9 @@ import { useModels } from "./models";
 interface Props {
   /** The agent itself, and those that it brought in. */
   team: [Agent, ...Agent[]];
+  /** Which of them it is for, or everyone. */
+  to: string;
+  onTo: (id: string) => void;
   field: RefObject<HTMLTextAreaElement | null>;
   run: (action: () => Promise<unknown>) => Promise<boolean>;
   busy: boolean;
@@ -20,12 +23,11 @@ interface Props {
 }
 
 /** The island on which an agent gets its next task, or one of a team a message. */
-export function TaskComposer({ team, field, run, busy, children }: Props) {
+export function TaskComposer({ team, to, onTo, field, run, busy, children }: Props) {
   const [lead] = team;
   const isTeam = team.length > 1;
   const [text, setText] = useDraft(lead.id);
   const attachments = useAttachments();
-  const [to, setTo] = useState(lead.id);
   const recipients = recipientsOf(team);
   // One can be removed while it is chosen.
   const [id, name] = (isTeam && recipients.find(([id]) => id === to)) || recipients[0]!;
@@ -34,7 +36,7 @@ export function TaskComposer({ team, field, run, busy, children }: Props) {
 
   const write = (written: string) => {
     const found = isTeam ? addressed(written, recipients) : undefined;
-    if (found) setTo(found.to);
+    if (found) onTo(found.to);
     setText(found?.text ?? written);
   };
   const send = () =>
@@ -43,7 +45,7 @@ export function TaskComposer({ team, field, run, busy, children }: Props) {
       if (!(await run(() => (id === EVERYONE ? tellTeam(lead.id, words, files) : assignTask(id, words, files))))) return;
       attachments.clear();
       setText("");
-      setTo(lead.id); // The next message is not for the same one just because this one was.
+      onTo(lead.id); // The next message is not for the same one just because this one was.
     });
 
   const choices = agent && (
@@ -89,7 +91,7 @@ export function TaskComposer({ team, field, run, busy, children }: Props) {
       more={isTeam && choices}
     >
       {children}
-      {isTeam ? <Choice label="To" value={id} options={recipients} onChange={setTo} /> : choices}
+      {isTeam ? <Choice label="To" value={id} options={recipients} onChange={onTo} /> : choices}
     </Composer>
   );
 }

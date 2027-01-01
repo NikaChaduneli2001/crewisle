@@ -200,7 +200,7 @@ interface PictureProps {
   inline?: boolean;
 }
 
-function Picture({ agentId, path, about, changed, inline }: PictureProps) {
+export function Picture({ agentId, path, about, changed, inline }: PictureProps) {
   // `changed` is not used, but asks for the picture once more.
   const load = useCallback(() => readMade(agentId, path), [agentId, path, changed]);
   const { data, error } = useLive(load);

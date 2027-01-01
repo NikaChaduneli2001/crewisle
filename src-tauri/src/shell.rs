@@ -2,7 +2,7 @@
 //! window. They are no agents: nothing in them is watched, recorded or counted.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     ffi::OsStr,
     path::Path,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -116,6 +116,11 @@ impl Shells {
         for terminal in self.all().values() {
             terminal.hang_up();
         }
+    }
+
+    /// The ids of the agents in whose folders they are, by the process of each.
+    pub fn processes(&self) -> HashMap<u32, String> {
+        self.all().iter().map(|((agent_id, _), terminal)| (terminal.pid(), agent_id.clone())).collect()
     }
 
     /// How many are in the middle of a command.

@@ -181,7 +181,7 @@ test("the folder of a task can become a project", async () => {
     backend.agents = [agent("Lisbon", { projectId: "own", projectName: "Lisbon" })];
     await emit("agents:changed");
   });
-  await screen.findByRole("button", { name: /^Changes/ });
-  expect(screen.queryByRole("button", { name: "Make it a project" })).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Make it a project" })).toBeNull());
+  expect(screen.queryByRole("button", { name: /^Files/ }), "its files are code now, which is in the editor").toBeNull();
   expect(screen.queryByRole("button", { name: "1 file" })).toBeNull();
 });

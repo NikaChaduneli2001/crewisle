@@ -7,7 +7,8 @@ mod conversation;
 mod live_tests;
 mod overview;
 mod permissions;
-mod process_info;
+pub mod process_info;
+mod progress;
 mod repeats;
 mod runtime;
 mod store;
@@ -24,6 +25,7 @@ use tauri::{
 };
 use uuid::Uuid;
 
+pub use command::own_setting;
 pub use runtime::{Approval, Reply, Runtime, Session, Via, Wait};
 pub use store::{Agent, Status};
 
@@ -202,6 +204,7 @@ pub fn list(db: &Database, runtime: &Runtime) -> AppResult<Vec<Agent>> {
         agent.connected = started_with.is_some();
         agent.choice_waits = started_with.is_some_and(|(model, effort)| model != agent.model || effort != agent.effort);
         agent.retrying = runtime.is_retrying(&agent.id);
+        (agent.steps, agent.writing) = runtime.progress(&agent.id);
         if let Some(wait) = waiting.remove(&agent.id) {
             (agent.question, agent.waiting_since) = (wait.question, Some(wait.since));
         }

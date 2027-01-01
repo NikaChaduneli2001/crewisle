@@ -5,6 +5,8 @@ import { Notice } from "./components/Notice";
 import { Navigation } from "./components/Navigation";
 import { AccountsPage } from "./features/accounts/AccountsPage";
 import { AgentsPage } from "./features/agents/AgentsPage";
+import { EditorWindow } from "./features/editor/EditorWindow";
+import { LocalhostPage } from "./features/localhost/LocalhostPage";
 import { MemoryPage } from "./features/memory/MemoryPage";
 import { ProjectsPage } from "./features/projects/ProjectsPage";
 import { ActivityPage } from "./pages/Activity";
@@ -16,6 +18,7 @@ import { lastOpenedPage, pageForShortcut, useNavigation, type Page } from "./sto
 const VIEWS: Record<Page, () => React.JSX.Element> = {
   agents: AgentsPage,
   projects: ProjectsPage,
+  localhost: LocalhostPage,
   accounts: AccountsPage,
   memory: MemoryPage,
   activity: ActivityPage,
@@ -23,7 +26,7 @@ const VIEWS: Record<Page, () => React.JSX.Element> = {
 };
 
 export function App() {
-  const { page, open, openAgent, openNewTask } = useNavigation();
+  const { page, editor, open, openAgent, openNewTask } = useNavigation();
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string>();
 
@@ -57,14 +60,24 @@ export function App() {
   const View = VIEWS[page];
   return (
     <main className="relative h-full">
-      {ready && (
-        <Fallback key={page}>
-          <View />
-        </Fallback>
+      {/* Out of sight below the editor and not gone, so that the agent's terminal goes on. */}
+      <div inert={!!editor} className={`h-full ${editor ? "invisible" : ""}`}>
+        {ready && (
+          <Fallback key={page}>
+            <View />
+          </Fallback>
+        )}
+        <Navigation />
+      </div>
+      {editor && (
+        <div className="absolute inset-0 z-20">
+          <Fallback key={editor}>
+            <EditorWindow agentId={editor} />
+          </Fallback>
+        </div>
       )}
-      <Navigation />
       {error && (
-        <div className="absolute inset-x-10 bottom-4">
+        <div className="absolute inset-x-10 bottom-4 z-30">
           <Notice>{error}</Notice>
         </div>
       )}

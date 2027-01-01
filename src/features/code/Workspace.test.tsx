@@ -1,10 +1,10 @@
 import { emit } from "@tauri-apps/api/event";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { App } from "../../App";
 import { useNavigation } from "../../store/navigation";
-import { agent, backend, change, changes, useBackend } from "../../test/backend";
-import { AgentsPage } from "../agents/AgentsPage";
+import { agent, backend, change, changes, made, useBackend } from "../../test/backend";
 
 type Edit = (text: string) => void;
 
@@ -25,10 +25,10 @@ vi.mock("./DiffView", () => ({
     </>
   ),
 }));
-vi.mock("./CodeView", () => ({
-  CodeView: ({ path, text, before, onEdit }: { path: string; text: string; before?: string; onEdit?: Edit }) => (
+vi.mock("../editor/CodeArea", () => ({
+  CodeArea: ({ path, text, onEdit }: { path: string; text: string; onEdit?: Edit }) => (
     <>
-      <p>{`${path}: ${text}, ${before === undefined ? "unmarked" : "marked"}`}</p>
+      <p>{`${path}: ${text}`}</p>
       {onEdit && <textarea aria-label="Code" value={text} onChange={(event) => onEdit(event.target.value)} />}
     </>
   ),
@@ -36,144 +36,189 @@ vi.mock("./CodeView", () => ({
 
 useBackend();
 beforeEach(() => {
-  backend.agents = [agent("Tests", { connected: true, startedAt: "2026-01-01T10:00:00.000Z" })];
+  const runs = { connected: true, startedAt: "2026-01-01T10:00:00.000Z" };
+  backend.agents = [agent("Tests", runs), agent("Trip", { ...runs, projectId: "own", projectName: null, ownFolder: "~/Crewisle/Trip" })];
   backend.changes = changes(change("logo.png", { kind: "added", added: null, removed: null }), change("src/a.ts"), change("src/b.ts"));
   backend.files = { paths: ["README.md", "logo.png", "src/a.ts", "src/b.ts", "src/c.ts"], more: false };
 });
+afterEach(() => void vi.unstubAllGlobals());
+
+/** There what changed is beside the conversation. */
+const onBigScreen = () =>
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
 
 const button = (name: string | RegExp) => screen.findByRole("button", { name });
 const press = async (name: string | RegExp) => userEvent.click(await button(name));
 const isPressed = async (name: string | RegExp) => (await button(name)).getAttribute("aria-pressed") === "true";
 const asked = (command: string) => backend.calls.filter(([it]) => it === command);
 
-async function openAgent() {
-  useNavigation.getState().openAgent("Tests");
-  render(<AgentsPage />);
+async function openAgent(id = "Tests") {
+  render(<App />);
+  act(() => useNavigation.getState().openAgent(id));
   await screen.findByLabelText("Conversation in the terminal");
 }
+/** An agent without a project, which has files instead of code. */
+const openTrip = async () => {
+  backend.made = made("Plan.md");
+  await openAgent("Trip");
+};
+const editor = async () => within(await screen.findByRole("main", { name: /^Editor of/ }));
+const side = async () => within(await (await editor()).findByRole("complementary", { name: "Changes" }));
 
-test("the island tells what changed, and leads there", async () => {
+test("the code and the changes of a project are in the editor, and not among what the page shows", async () => {
   await openAgent();
-  await press(/^3 files\s*Added\s*\+4\s*Removed\s*−2$/);
-  await screen.findByText("src/a.ts: old → new, split");
-  const files = screen.getByRole("navigation", { name: "Changed files" });
-  await userEvent.click(within(files).getByRole("button", { name: /b\.ts/ }));
-  await press("Unified");
-  await screen.findByText("src/b.ts: old → new, unified");
-  await press("Whole file");
-  await screen.findByText("src/b.ts: new, marked");
-  await press("Only changes");
-  await screen.findByText("src/b.ts: old → new, unified");
+  expect(screen.queryByRole("group", { name: "View" })).toBeNull();
+  for (const name of [/^Changes/, /^Code$/, /^Conversation$/]) expect(screen.queryByRole("button", { name })).toBeNull();
+  await button("Editor");
 });
 
-test("a question is seen beside the code too, and leads to where it is answered", async () => {
+test("the island tells what changed, and leads to it in the editor", async () => {
+  const sinces: unknown[] = [];
+  const { sides } = backend;
+  backend.overrides.read_file = ({ since }) => (sinces.push(since), sides);
   await openAgent();
+  await press(/^3 files\s*Added\s*\+4\s*Removed\s*−2$/);
+  const list = await side();
+  expect(list.getByRole("button", { name: "This task" }).getAttribute("aria-pressed")).toBe("true");
+  await userEvent.click(await list.findByTitle("src/b.ts"));
+  const shown = await editor();
+  await shown.findByText("src/b.ts: old → new, split");
+  expect(sinces.at(-1)).toBe("task");
+  shown.getByRole("tab", { name: /b\.ts.*this task/ });
+  await userEvent.click(shown.getByRole("button", { name: "Whole file" }));
+  await shown.findByText("src/b.ts: new");
+  expect(sinces.at(-1)).toBe("commit");
+});
+
+test("beside the conversation is what changed, and the whole file is in the editor", async () => {
+  onBigScreen();
+  await openAgent();
+  await press(/b\.ts/);
+  await screen.findByText("src/b.ts: old → new, unified");
+  await press("Split");
+  await screen.findByText("src/b.ts: old → new, split");
+  await press("Whole file");
+  await (await editor()).findByText("src/b.ts: new");
+  expect(screen.queryByText("src/b.ts: old → new, split"), "each file is open in one place").toBeNull();
+});
+
+test("a question is seen beside the files too, and leads to where it is answered", async () => {
+  await openTrip();
   const ask = async (question: string | null) => {
     const status = question ? "waiting_input" : "running";
-    backend.agents = backend.agents.map((it) => ({ ...it, status, question }));
+    backend.agents = backend.agents.map((it) => (it.id === "Trip" ? { ...it, status, question } : it));
     await act(() => emit("agents:changed"));
   };
   await ask("Question: Which color?");
   expect(screen.queryByRole("status")).toBeNull();
-  for (const tab of [/^Changes/, /^Code/]) {
-    await press(tab);
-    within(await screen.findByRole("status")).getByText("Question: Which color?");
-  }
+  await press(/^Files\s*1/);
+  within(await screen.findByRole("status")).getByText("Question: Which color?");
   await press("Answer");
   expect(await isPressed("Conversation")).toBe(true);
   await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Conversation in the terminal")));
 
-  await press(/^Changes/);
+  await press(/^Files\s*1/);
   await screen.findByRole("status");
   await ask(null);
   await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
 });
 
 test("the changes follow the agent's work", async () => {
+  onBigScreen();
   backend.changes = changes();
   await openAgent();
-  expect(screen.queryByRole("button", { name: /^\d+ files/ })).toBeNull();
-  await press("Changes");
   await screen.findByText("Nothing has changed since this task began");
   backend.changes = changes(change("new.ts", { kind: "added" }));
   await act(() => emit("activity:appended"));
-  await screen.findByText("new.ts: old → new, split", {}, { timeout: 3000 });
+  await screen.findByText("new.ts: old → new, unified", {}, { timeout: 3000 });
 });
 
 test.each([
   ["pushed", "Everything is pushed"],
   ["elsewhere", "Nothing is left here since you changed the branch"],
-])("what is %s goes from the changes", async (leftOut, title) => {
+])("what is %s goes from the changes, and what is not committed is one press away", async (leftOut, title) => {
+  onBigScreen();
   backend.changes = changes(change("new.ts", { kind: "added" }));
   await openAgent();
-  await press(/^Changes/);
-  await screen.findByText("new.ts: old → new, split");
+  await screen.findByText("new.ts: old → new, unified");
   backend.changes = { ...changes(), leftOut } as typeof backend.changes;
   await act(() => emit("activity:appended"));
   await screen.findByText(title, {}, { timeout: 3000 });
-  expect(screen.getByRole("button", { name: /^Changes/ }).textContent?.trim()).toBe("Changes");
+  await press("Show what is not committed");
+  const list = await side();
+  expect(list.getByRole("button", { name: "Not committed" }).getAttribute("aria-pressed")).toBe("true");
+  await userEvent.click(list.getByRole("button", { name: "This task" }));
+  await list.findByText(title);
 });
 
 test("what was there before the agent's first task is not called its own", async () => {
   backend.changes = { ...changes(change("mine.ts")), since: "commit" } as typeof backend.changes;
   await openAgent();
-  await press(/^Changes/);
-  const choice = await screen.findByLabelText<HTMLSelectElement>("Which changes");
-  expect([...choice.options].map((option) => option.text)).toEqual(["Not committed"]);
-  await press("Conversation");
   expect(screen.queryByRole("button", { name: /^1 file/ })).toBeNull();
+  await press("Editor");
+  const sides = (await editor()).getByRole("navigation", { name: "Sides" });
+  await userEvent.click(within(sides).getByRole("button", { name: /^Changes/ }));
+  const list = await side();
+  await userEvent.click(list.getByRole("button", { name: "This task" }));
+  await list.findByText(/^It is not known how this folder was/);
+  await list.findByTitle("mine.ts");
+  expect(list.queryByRole("button", { name: "Branch" }), "it has none of its own").toBeNull();
 });
 
 test("a worktree can be compared with where its branch began", async () => {
-  backend.agents = [agent("Tests", { connected: true, startedAt: "2026-01-01T10:00:00.000Z", worktreePath: "/w", branch: "b" })];
+  backend.agents[0] = { ...backend.agents[0]!, worktreePath: "/w", branch: "b" };
   const wanted: unknown[] = [];
   backend.overrides.list_changes = ({ since }) => {
     wanted.push(since);
     return { ...backend.changes, since };
   };
   await openAgent();
-  await press(/^Changes/);
-  await userEvent.selectOptions(await screen.findByLabelText("Which changes"), "Whole branch");
+  await press(/^3 files/);
+  const list = await side();
+  await userEvent.click(list.getByRole("button", { name: "Branch" }));
   await waitFor(() => expect(wanted.at(-1)).toBe("branch"));
+  await userEvent.click(await list.findByTitle("src/a.ts"));
+  await (await editor()).findByRole("tab", { name: /a\.ts.*whole branch/ });
 });
 
-test("without Git the code can still be read", async () => {
+test("without Git there are no changes to show", async () => {
+  onBigScreen();
   backend.changes = { state: "not_repository" };
-  backend.sides = { before: { kind: "text", text: "same" }, after: { kind: "text", text: "same" }, version: "1" };
+  backend.staging = { ...backend.staging, isRepository: false };
   await openAgent();
-  await press("Changes");
-  await screen.findByText("This folder is no Git repository");
-  await press("Code");
-  await screen.findByText("Choose a file");
-  await press("src");
-  await press("c.ts");
-  await screen.findByText("src/c.ts: same, marked");
-});
-
-test("a file is found by its name, and a deleted one still shows how it was", async () => {
-  backend.changes = changes(change("src/gone.ts", { kind: "deleted" }));
-  backend.sides = { before: { kind: "text", text: "was" }, after: { kind: "missing" }, version: null };
-  await openAgent();
-  await press("Code");
-  await userEvent.type(await screen.findByLabelText("Find a file"), "GONE");
-  await press(/^src\/gone\.ts/);
-  await screen.findByText("src/gone.ts: was, unmarked");
-  await screen.findByText(/This is how it was/);
+  // Its place is kept until it is known whether the folder is in Git.
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Changes beside" })).toBeNull());
+  await press("Editor");
+  const sides = (await editor()).getByRole("navigation", { name: "Sides" });
+  await userEvent.click(within(sides).getByRole("button", { name: /^Changes/ }));
+  await (await side()).findByText(/^This folder is not in Git/);
 });
 
 test("what can't be shown says why", async () => {
+  onBigScreen();
   backend.sides = { before: { kind: "missing" }, after: { kind: "binary" }, version: null };
   await openAgent();
-  await press(/^Changes/);
   await screen.findByText(/This file is not text/);
 });
 
-test("a terminal opens beside the code, and stays with its agent", async () => {
+test("the terminal of a project opens in the editor, and never below the conversation", async () => {
   await openAgent();
   screen.getByLabelText("Conversation in the terminal").focus();
   fireEvent.keyDown(window, { key: "j", metaKey: true });
+  await (await editor()).findByRole("region", { name: "Terminal" });
+  expect(screen.getAllByRole("region", { name: "Terminal" })).toHaveLength(1);
+  act(() => useNavigation.getState().leaveEditor());
+  expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull();
+  await press("Terminal");
+  await (await editor()).findByRole("region", { name: "Terminal" });
+});
+
+test("a terminal opens below the files, and stays with its agent", async () => {
+  await openTrip();
+  screen.getByLabelText("Conversation in the terminal").focus();
+  fireEvent.keyDown(window, { key: "j", metaKey: true });
   await screen.findByRole("region", { name: "Terminal" });
-  expect(await isPressed(/^Changes/)).toBe(true);
+  expect(await isPressed(/^Files\s*1/)).toBe(true);
   expect(document.activeElement).toBe(document.body);
   await screen.findByText("main, 2 changed, 1 to push");
 
@@ -182,7 +227,7 @@ test("a terminal opens beside the code, and stays with its agent", async () => {
   await screen.findByText("main, no changes");
   await press("Conversation");
   expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull();
-  await press("Code");
+  await press(/^Files\s*1/);
   await screen.findByRole("region", { name: "Terminal" });
 
   await press(/^Hide the terminal/);
@@ -190,10 +235,10 @@ test("a terminal opens beside the code, and stays with its agent", async () => {
   expect(asked("close_shell")).toEqual([]);
   await press("Terminal");
   await press("End this terminal");
-  expect(asked("close_shell")).toEqual([["close_shell", { id: "Tests", number: 1 }]]);
+  expect(asked("close_shell")).toEqual([["close_shell", { id: "Trip", number: 1 }]]);
   await act(() => emit("shell:ended", { agentId: "Other", number: 1 }));
   await screen.findByRole("region", { name: "Terminal" });
-  await act(() => emit("shell:ended", { agentId: "Tests", number: 1 }));
+  await act(() => emit("shell:ended", { agentId: "Trip", number: 1 }));
   await waitFor(() => expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull());
 });
 
@@ -201,11 +246,11 @@ const panes = () => screen.queryAllByRole("group", { name: /^Terminal \d/ }).map
 const active = () =>
   screen.queryAllByRole("group", { name: /^Terminal \d/ }).find((pane) => pane.querySelector("[data-active=true]"))?.getAttribute("aria-label");
 const tabs = () => [...screen.getByRole("group", { name: "Terminals" }).children].map((tab) => tab.textContent);
-const end = (number: number) => act(() => emit("shell:ended", { agentId: "Tests", number }));
+const end = (number: number) => act(() => emit("shell:ended", { agentId: "Trip", number }));
 
 test("there can be more terminals, one after the other or side by side", async () => {
   backend.shells = [{ number: 1, program: "node" }];
-  await openAgent();
+  await openTrip();
   await press("Terminal");
   await screen.findByRole("group", { name: "Terminal 1" });
   expect(screen.queryByRole("group", { name: "Terminals" })).toBeNull();
@@ -230,7 +275,7 @@ test("there can be more terminals, one after the other or side by side", async (
   expect((await button("No more than 4 side by side")).hasAttribute("disabled")).toBe(true);
 
   await press("End terminal 6");
-  expect(asked("close_shell")).toEqual([["close_shell", { id: "Tests", number: 6 }]]);
+  expect(asked("close_shell")).toEqual([["close_shell", { id: "Trip", number: 6 }]]);
   await end(6);
   expect(panes()).toEqual(["2", "3", "5"]);
   expect(active()).toBe("Terminal 5");
@@ -242,7 +287,7 @@ test("there can be more terminals, one after the other or side by side", async (
 });
 
 test("the space is shared as the person drags it, and the terminals are still there later", async () => {
-  await openAgent();
+  await openTrip();
   await press("Terminal");
   await screen.findByRole("group", { name: "Terminal 1" });
   await press(/^Split the terminal/);
@@ -278,9 +323,9 @@ const writeElsewhere = async (text: string | null, version: string | null) => {
 
 async function openCode(text: string) {
   backend.sides = { before: { kind: "text", text: "old" }, after: { kind: "text", text }, version: "1" };
+  onBigScreen();
   await openAgent();
-  await press(/^Code/);
-  await press(/^a\.ts/);
+  await press(/a\.ts/);
   await says(text);
 }
 
@@ -289,10 +334,11 @@ test("code is changed and saved, and stays when something else is shown meanwhil
   expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   await write("mine");
   await button("Save");
-  await press(/^b\.ts/);
-  await press(/^Changes/);
+  await press(/b\.ts/);
+  await press(/^Hide$/);
+  await press(/^Changes beside/);
   await press(/a\.ts/);
-  await screen.findByText("src/a.ts: old → mine, split");
+  await screen.findByText("src/a.ts: old → mine, unified");
   await write("mine too");
   expect(asked("save_file")).toEqual([]);
 
@@ -376,51 +422,33 @@ test("a change between the last look and saving is not written over", async () =
 });
 
 const never = () => new Promise<never>(() => undefined);
-const click = async (name: string | RegExp) => fireEvent.click(await button(name));
 
 test("going back shows at once what was there, while it is read again", async () => {
+  onBigScreen();
   await openAgent();
-  await press(/^Changes/);
   await press(/a\.ts/);
-  await press("Code");
-  await screen.findByText("src/a.ts: new, marked");
-  await button(/^c\.ts/);
-
-  Object.assign(backend.overrides, { list_changes: never, list_files: never, read_file: never });
-  await click(/^Changes/);
-  screen.getByText("src/a.ts: old → new, split");
-  await click("Code");
-  screen.getByText("src/a.ts: new, marked");
-  screen.getByRole("button", { name: /^c\.ts/ });
-});
-
-test("a file does not wait for the list of all files", async () => {
-  backend.overrides.list_files = never;
-  await openAgent();
-  await press("Code");
-  await screen.findByText("logo.png: new, marked");
-  expect(screen.queryByRole("navigation", { name: "Files" })).toBeNull();
+  await screen.findByText("src/a.ts: old → new, unified");
+  await press(/^Hide$/);
+  Object.assign(backend.overrides, { list_changes: never, read_file: never });
+  fireEvent.click(await button("Changes beside"));
+  screen.getByText("src/a.ts: old → new, unified");
 });
 
 test("an edit is not joined with how the file was before it", async () => {
-  backend.overrides.list_changes = ({ since }) => ({ ...backend.changes, since });
   await openCode("one");
-  await press(/^Changes/);
-  await says("one");
-  const since = (value: string) => fireEvent.change(screen.getByLabelText("Which changes"), { target: { value } });
-  since("commit");
-  await waitFor(() => expect(screen.getByLabelText<HTMLSelectElement>("Which changes").value).toBe("commit"));
-  await writeElsewhere("two", "2");
-  await waitFor(async () => expect((await code()).value).toBe("two"), { timeout: 3000 });
+  // The editor has a later state of it than the page was left with.
+  fireEvent.keyDown(window, { key: "e", metaKey: true });
+  backend.sides = { ...backend.sides, after: { kind: "text", text: "two" }, version: "2" };
+  const shown = await editor();
+  await userEvent.click(await shown.findByRole("button", { name: /^src$/ }));
+  await userEvent.click(shown.getByRole("button", { name: /a\.ts/ }));
+  await says("two");
   await write("two and mine");
 
   let answer = () => {};
   const { sides } = backend;
   backend.overrides.read_file = () => new Promise((resolve) => (answer = () => resolve(sides)));
-  since("task");
-  await waitFor(() => expect(screen.getByLabelText<HTMLSelectElement>("Which changes").value).toBe("task"));
-  await click("Conversation");
-  await click(/^Changes/);
+  act(() => useNavigation.getState().leaveEditor());
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByLabelText("Code")).toBeNull();
   await act(async () => answer());
@@ -441,9 +469,10 @@ test("what is not saved is only dropped when the person says so", async () => {
 });
 
 test("a file that can't be saved as it is can only be read", async () => {
+  onBigScreen();
   backend.sides = { ...backend.sides, version: null };
   await openAgent();
-  await press(/^Changes/);
+  await press(/a\.ts/);
   await screen.findByText("Read only");
   expect(screen.queryByLabelText("Code")).toBeNull();
 });

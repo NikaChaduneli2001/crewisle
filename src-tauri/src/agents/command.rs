@@ -174,6 +174,9 @@ impl Launch<'_> {
         // On a screen of its own Claude Code draws each step of scrolling itself, which is slow
         // from here. Without it the conversation is in our terminal, which scrolls at once.
         variables.insert("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN".into(), "1".into());
+        // Its newer models are not offered a plan any more. The steps of an agent are those of its
+        // plan, so it is asked to go on offering it.
+        variables.insert("CLAUDE_CODE_ENABLE_TODO_TOOLS".into(), "1".into());
         if !["LC_ALL", "LC_CTYPE", "LANG"].iter().any(|name| variables.contains_key(OsStr::new(name))) {
             variables.insert("LANG".into(), "en_US.UTF-8".into());
         }
@@ -191,7 +194,7 @@ impl Launch<'_> {
 }
 
 /// What the account's own settings of Codex say about one thing, outside of any table.
-fn own_setting(home: &Path, key: &str) -> Option<String> {
+pub fn own_setting(home: &Path, key: &str) -> Option<String> {
     let text = std::fs::read_to_string(home.join("config.toml")).ok()?;
     let mut lines = text.lines().take_while(|line| !line.trim_start().starts_with('['));
     let value = lines.find_map(|line| line.split_once('=').filter(|(name, _)| name.trim() == key))?.1.trim();

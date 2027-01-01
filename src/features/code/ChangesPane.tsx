@@ -7,7 +7,8 @@ import { FilePane } from "./FilePane";
 import { folderOf, nameOf } from "./tree";
 import type { ChangesState } from "./useChanges";
 
-const NOTHING = {
+/** Why there is nothing to list. */
+export const NOTHING = {
   task: { title: "Nothing has changed since this task began", hint: "What the agent changes appears here while it works." },
   commit: { title: "Everything is committed", hint: "What changes from here on appears here." },
   pushed: { title: "Everything is pushed", hint: "What changes from here on appears here." },
@@ -19,25 +20,17 @@ interface Props {
   agentId: string;
   changes: ChangesState;
   layout: "split" | "unified";
-  /** The file that was chosen, here or in the code. */
   chosen?: string;
   onChoose: (path: string) => void;
   onWholeFile: (path: string) => void;
+  /** Lists what is not committed, whoever changed it. */
+  onUncommitted: () => void;
 }
 
 /** The files an agent changed, and what changed in one of them. */
-export function ChangesPane({ agentId, changes, layout, chosen, onChoose, onWholeFile }: Props) {
-  const { known, isRepository, since, setSince } = changes;
+export function ChangesPane({ agentId, changes, layout, chosen, onChoose, onWholeFile, onUncommitted }: Props) {
+  const { known, since } = changes;
   const unsaved = useUnsaved(agentId);
-  if (!isRepository) {
-    return (
-      <div className="px-4">
-        <Empty title="This folder is no Git repository">
-          Changes are found with Git. The code itself is under Code.
-        </Empty>
-      </div>
-    );
-  }
   if (!known) return null;
   if (known.files.length === 0) {
     const { title, hint } = NOTHING[known.leftOut ?? since];
@@ -46,7 +39,7 @@ export function ChangesPane({ agentId, changes, layout, chosen, onChoose, onWhol
         <Empty title={title}>{hint}</Empty>
         {since !== "commit" && (
           <div className="px-1.5">
-            <Button onClick={() => setSince("commit")}>Show what is not committed</Button>
+            <Button onClick={onUncommitted}>Show what is not committed</Button>
           </div>
         )}
       </div>
@@ -72,7 +65,7 @@ export function ChangesPane({ agentId, changes, layout, chosen, onChoose, onWhol
         change={shown}
         look={changes.look}
         diff={layout}
-        onSwitch={() => onWholeFile(shown.path)}
+        onWholeFile={() => onWholeFile(shown.path)}
         onEdit={() => onChoose(shown.path)}
         onSaved={changes.reload}
       />

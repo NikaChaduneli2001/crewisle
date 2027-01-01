@@ -15,7 +15,7 @@ use axum::{
 use serde_json::{json, Value};
 
 use super::{
-    live_tests::{begins_anew_and_goes_back, decision, has_tools, next_step, runtime_refuses_text, sees_what_others_did, stays_in_its_own_folder, Sent, Step, World},
+    live_tests::{answers_without_an_agent, begins_anew_and_goes_back, decision, has_tools, next_step, runtime_refuses_text, sees_what_others_did, starts_a_server, stays_in_its_own_folder, tells_how_far_it_is, Sent, Step, World},
     *,
 };
 use crate::environment;
@@ -64,6 +64,7 @@ async fn responses(State(sent): State<Sent>, Json(body): Json<Value>) -> Respons
                 format!("await tools.apply_patch({})", json!(patch))
             }
             Step::Agent(..) => unreachable!("only Claude Code is told to do that"),
+            Step::Tool(tool, input) => format!("await tools.{tool}({input})"),
             Step::Crew(tool, input) => format!("await tools.mcp__crewisle__{tool}({input})"),
             Step::Think(time) => {
                 let time = *time;
@@ -459,4 +460,32 @@ fn a_question_of_codex_in_passing_waits_for_the_person() {
     told(&w, &id, "Blue SAY<>");
     w.until_status(&id, Status::Completed);
     assert!(w.get(&id).question.is_none() && w.get(&id).waiting_since.is_none());
+}
+
+#[test]
+#[ignore = "runs the real Codex"]
+fn a_server_that_codex_started_is_known_as_its_own() {
+    let w = world(true);
+    let id = w.agent("a1", ExecutionMode::Shared);
+    // Its sandbox lets nothing listen, and it ends what a command leaves behind.
+    starts_a_server(&w, &id, |command| format!("OUT<{command}>"), false);
+}
+
+#[test]
+#[ignore = "runs the real Codex"]
+fn the_plan_of_codex_and_the_place_of_writing_are_known() {
+    tells_how_far_it_is(&world(true), |_| {
+        let plan = |one: &str, two: &str| json!({ "plan": [{ "step": "Read it", "status": one }, { "step": "Change it", "status": two }] });
+        vec![
+            Step::Tool("update_plan", plan("in_progress", "pending")),
+            Step::Tool("apply_patch", json!("*** Begin Patch\n*** Update File: a.txt\n@@\n four\n-five\n+FIVE\n six\n*** End Patch")),
+            Step::Tool("update_plan", plan("completed", "completed")),
+        ]
+    });
+}
+
+#[test]
+#[ignore = "runs the real Codex"]
+fn codex_answers_a_question_without_an_agent() {
+    answers_without_an_agent(&world(true), Provider::Codex);
 }

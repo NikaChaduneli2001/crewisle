@@ -6,12 +6,18 @@ import type {
   AgentDraft,
   Approval,
   Attachment,
+  Author,
+  Branches,
+  Change,
   Changes,
   CodexModel,
+  Commit,
+  Committed,
   Decision,
   Effort,
   Environment,
   Files,
+  Found,
   GitStatus,
   Made,
   MemoryDraft,
@@ -19,10 +25,14 @@ import type {
   NoticeAccess,
   Project,
   Provider,
+  Query,
+  Replaced,
+  Server,
   Settings,
   Shell,
   Sides,
   Since,
+  Staging,
   Team,
   Topic,
   Verdict,
@@ -58,6 +68,11 @@ export const setProjectAccounts = (id: string, accountIds: string[]) =>
 /** Turns the folder of a task without a project into a project, by its hidden one. */
 export const makeProject = (id: string) => invoke<void>("make_project", { id });
 export const removeProject = (id: string) => invoke<void>("remove_project", { id });
+
+/** Everything that listens on a port of this Mac, whoever started it. */
+export const listServers = () => invoke<Server[]>("list_servers");
+/** Done once it has ended. */
+export const stopServer = (id: string) => invoke<void>("stop_server", { id });
 
 export const listAgents = () => invoke<Agent[]>("list_agents");
 export const createAgent = (draft: AgentDraft) => invoke<Agent>("create_agent", { draft });
@@ -132,6 +147,38 @@ export const saveFile = (id: string, path: string, text: string, version: string
 /** How many files have changes that are not saved, for quitting to ask about. */
 export const noteUnsaved = (count: number) => invoke<void>("note_unsaved", { count });
 export const getAgentGit = (id: string) => invoke<GitStatus>("get_agent_git", { id });
+
+// For the editor over the whole window.
+export const listBranches = (id: string) => invoke<Branches>("list_branches", { id });
+/** What is in the folder on another branch, or was at a commit. Nothing is checked out for it. */
+export const listBranchFiles = (id: string, revision: string) => invoke<Files>("list_branch_files", { id, revision });
+/** What makes the folder as it is now differ from there. */
+export const compareBranch = (id: string, revision: string) => invoke<Change[]>("compare_branch", { id, revision });
+/** A file as it is there, and as it is in the folder. */
+export const readBranchFile = (id: string, revision: string, path: string) =>
+  invoke<Sides>("read_branch_file", { id, revision, path });
+/** Refused while an agent works in the folder. `make` makes a new one from what is checked out. */
+export const switchBranch = (id: string, name: string, make: boolean) => invoke<void>("switch_branch", { id, name, make });
+export const listFileHistory = (id: string, path: string) => invoke<Commit[]>("list_file_history", { id, path });
+/** `text` is what the file says in the window, where that is not saved. */
+export const getLineAuthor = (id: string, path: string, line: number, text?: string) =>
+  invoke<Author | null>("get_line_author", { id, path, line, text });
+export const searchCode = (id: string, query: Query) => invoke<Found>("search_code", { id, query });
+export const replaceCode = (id: string, query: Query, replacement: string, paths: string[]) =>
+  invoke<Replaced>("replace_code", { id, query, with: replacement, paths });
+export const makeFile = (id: string, path: string, isFolder: boolean) => invoke<void>("make_file", { id, path, isFolder });
+export const renameFile = (id: string, from: string, to: string) => invoke<void>("rename_file", { id, from, to });
+export const trashFile = (id: string, path: string) => invoke<void>("trash_file", { id, path });
+export const getStaging = (id: string) => invoke<Staging>("get_staging", { id });
+export const stageFiles = (id: string, paths: string[], staged: boolean) => invoke<void>("stage_files", { id, paths, staged });
+/** A small model of the agent's account writes it. Nothing is committed. */
+export const writeCommitMessage = (id: string) => invoke<string>("write_commit_message", { id });
+/** Commits what is staged, or everything if nothing is. */
+export const commitChanges = (id: string, message: string, andPush: boolean) =>
+  invoke<Committed>("commit_changes", { id, message, andPush });
+export const pushCommits = (id: string) => invoke<void>("push_commits", { id });
+/** Takes back a commit that was just made, and returns its message. */
+export const undoCommit = (id: string, commit: string) => invoke<string>("undo_commit", { id, commit });
 
 /** What is in the folder of a task without a project. */
 export const listMade = (id: string, limit?: number) => invoke<Made>("list_made", { id, limit });

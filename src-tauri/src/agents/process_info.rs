@@ -31,7 +31,8 @@ pub fn end_leftover(pid: u32, expected_start: &str) -> bool {
     true
 }
 
-fn signal(pid: u32, expected_start: &str, target: i32, signal: i32) -> bool {
+/// Sends a signal, unless the process is another one by now.
+pub fn signal(pid: u32, expected_start: &str, target: i32, signal: i32) -> bool {
     if pid <= 1 || started_at(pid).as_deref() != Some(expected_start) {
         return false;
     }

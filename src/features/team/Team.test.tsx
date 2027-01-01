@@ -2,6 +2,7 @@ import { emit } from "@tauri-apps/api/event";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
+import { activeTab, getLayout } from "../../store/editor";
 import { useNavigation } from "../../store/navigation";
 import { account, agent, backend, change, changes, message, project, startOn, useBackend } from "../../test/backend";
 import { AgentsPage } from "../agents/AgentsPage";
@@ -81,8 +82,8 @@ test("a new conversation begins without the team and what it wrote", async () =>
   };
   await userEvent.click(screen.getByRole("button", { name: "New conversation" }));
   await act(() => emit("agents:changed"));
-  await screen.findByRole("button", { name: "Conversation" });
-  expect(screen.queryByRole("log")).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("log")).toBeNull());
+  await screen.findByText("Terminal lead");
   expect(screen.queryByText("Tester")).toBeNull();
 });
 
@@ -145,6 +146,23 @@ test("what can only be answered in a terminal leads there", async () => {
   await screen.findByText("Terminal tester");
 });
 
+test("one that waits for a word of the person gets it with two clicks, or is stopped", async () => {
+  backend.agents[1] = { ...backend.agents[1]!, status: "waiting_input", activity: "Interrupted", question: null, connected: true };
+  await openTeam();
+  const waiting = within(await screen.findByRole("group", { name: "Tester waits" }));
+  waiting.getByText("Interrupted");
+  await userEvent.click(waiting.getByRole("button", { name: "Write to it" }));
+  const field = screen.getByLabelText<HTMLTextAreaElement>("Task");
+  expect(document.activeElement).toBe(field);
+  await userEvent.type(field, "Go on{Enter}");
+  await waitFor(() => expect(field.value).toBe(""));
+  await userEvent.click(waiting.getByRole("button", { name: "Stop it" }));
+  expect(backend.calls).toEqual([
+    ["assign_task", { id: "tester", task: "Go on", files: [] }],
+    ["stop_agent", { id: "tester" }],
+  ]);
+});
+
 test("a message is for the lead, unless a name or everyone is chosen", async () => {
   await openTeam();
   const field = () => screen.getByLabelText<HTMLTextAreaElement>("Task");
@@ -174,6 +192,10 @@ test("on a big screen a terminal and the changes stay beside the talk", async ()
   await userEvent.click(within(screen.getByRole("navigation", { name: "Team" })).getByRole("button", { name: /DevOps/ }));
   await screen.findByRole("region", { name: "Terminal of DevOps" });
   chat.getByText("8080");
+  await userEvent.click(files.getByTitle("test/limit.ts"));
+  expect(useNavigation.getState().editor, "that is where the whole team works").toBe("lead");
+  const layout = getLayout("lead");
+  expect([layout.side, layout.since, activeTab(layout)?.path, activeTab(layout)?.isDiff]).toEqual(["changes", "task", "test/limit.ts", true]);
 });
 
 test("an agent alone has its changes beside it on a big screen, until they are hidden", async () => {

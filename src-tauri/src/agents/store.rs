@@ -9,6 +9,7 @@ use rusqlite::{params, OptionalExtension, Row};
 use serde::Serialize;
 use uuid::Uuid;
 
+use super::progress::{Step, Writing};
 use crate::{
     cli::Provider,
     database::{now, Database},
@@ -109,6 +110,9 @@ pub struct Agent {
     pub question: Option<String>,
     /// Since when it waits for the person, with a question or a permission request.
     pub waiting_since: Option<String>,
+    /// Its own plan, and where it writes. From the runtime as well.
+    pub steps: Vec<Step>,
+    pub writing: Option<Writing>,
 }
 
 const SELECT: &str = "SELECT a.id, a.name, a.project_id, iif(p.for_task, NULL, p.name), p.path, a.account_id, c.name, c.config_dir,
@@ -167,6 +171,8 @@ fn from_row(row: &Row) -> rusqlite::Result<Agent> {
         retrying: false,
         question: None,
         waiting_since: None,
+        steps: Vec::new(),
+        writing: None,
     })
 }
 

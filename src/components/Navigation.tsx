@@ -1,4 +1,4 @@
-import { Activity, Bot, Brain, CircleUser, Folder, Settings, type LucideIcon } from "lucide-react";
+import { Activity, Bot, Brain, CircleUser, Folder, RadioTower, Settings, type LucideIcon } from "lucide-react";
 import { useLive } from "../hooks/useLive";
 import { listAgents, listApprovals, listMemory } from "../services/backend";
 import { PAGES, useNavigation, type Page } from "../store/navigation";
@@ -6,6 +6,7 @@ import { PAGES, useNavigation, type Page } from "../store/navigation";
 const ITEMS: Record<Page, { label: string; icon: LucideIcon }> = {
   agents: { label: "Agents", icon: Bot },
   projects: { label: "Projects", icon: Folder },
+  localhost: { label: "Localhost", icon: RadioTower },
   accounts: { label: "Accounts", icon: CircleUser },
   memory: { label: "Memory", icon: Brain },
   activity: { label: "Activity", icon: Activity },

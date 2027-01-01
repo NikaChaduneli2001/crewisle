@@ -231,6 +231,8 @@ mod tests {
             retrying: false,
             question: None,
             waiting_since: None,
+            steps: Vec::new(),
+            writing: None,
         }
     }
 

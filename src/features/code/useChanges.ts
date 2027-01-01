@@ -1,15 +1,16 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { paced } from "../../hooks/paced";
 import { useKept } from "../../hooks/useLive";
 import { useOnFocus } from "../../hooks/useOnFocus";
 import { listChanges } from "../../services/backend";
 import type { Since } from "../../types";
 
+export const SINCE: Record<Since, string> = { task: "Since this task", commit: "Not committed", branch: "Whole branch" };
+
 export type ChangesState = ReturnType<typeof useChanges>;
 
-/** What an agent has changed, which follows its work. */
-export function useChanges(agentId: string) {
-  const [since, setSince] = useState<Since>("task");
+/** What an agent has changed since then, which follows its work. */
+export function useChanges(agentId: string, since: Since) {
   const load = useMemo(
     () => paced(async () => ({ asked: since, changes: await listChanges(agentId, since) })),
     [agentId, since],
@@ -27,7 +28,6 @@ export function useChanges(agentId: string) {
     lacksStart: data?.asked === "task" && known !== undefined && known.since !== "task",
     error,
     since: known?.since ?? since,
-    setSince,
     reload,
   };
 }

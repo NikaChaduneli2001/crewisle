@@ -6,10 +6,11 @@ import { act, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach } from "vitest";
 import { forgetKept } from "../hooks/useLive";
 import { clearDrafts } from "../store/drafts";
+import { clearLayouts } from "../store/editor";
 import { clearEdits } from "../store/edits";
 import { useNavigation, type Page } from "../store/navigation";
 import { hideShells } from "../store/shells";
-import type { Account, ActivityEvent, Agent, Approval, Attachment, Change, Changes, CodexModel, Decision, Files, GitStatus, Limit, Made, MadeFile, MemoryEntry, Message, NoticeAccess, Project, Settings, Shell, Sides, Team } from "../types";
+import type { Account, ActivityEvent, Agent, Approval, Attachment, Branch, Branches, Change, Changes, CodexModel, Commit, Decision, Files, Found, GitStatus, Item, Limit, Made, MadeFile, MemoryEntry, Message, NoticeAccess, Project, Server, Settings, Shell, Sides, Staging, Team } from "../types";
 
 // Each handler knows the arguments of its own command.
 type Handler = (args: any) => unknown;
@@ -88,6 +89,32 @@ export const agent = (id: string, extra: Partial<Agent> = {}): Agent => ({
   waitingSince: null,
   leadId: null,
   purpose: null,
+  steps: [],
+  writing: null,
+  ...extra,
+});
+
+/** Something that listens at this port, started in VS Code unless told otherwise. */
+export const server = (port: number, name: string, extra: Partial<Server> = {}): Server => ({
+  id: `${port}:1`,
+  ports: [port],
+  isOpen: false,
+  connections: 0,
+  name,
+  command: "npm run dev",
+  program: null,
+  pid: port + 40_000,
+  processes: 1,
+  place: { kind: "project", id: "Shop", name: "Shop" },
+  folder: "~/code/shop",
+  inner: null,
+  origin: { kind: "app", name: "VS Code", isOver: false },
+  startedAt: new Date(Date.now() - 5 * 60_000).toISOString(),
+  cpu: 2,
+  memory: 200 * 1024 ** 2,
+  curve: [],
+  opens: true,
+  stop: "ask",
   ...extra,
 });
 
@@ -118,6 +145,19 @@ export const change = (path: string, extra: Partial<Change> = {}): Change => ({
   kind: "modified",
   added: 2,
   removed: 1,
+  ...extra,
+});
+
+export const item = (path: string, kind: Item["kind"] = "modified"): Item => ({ path, oldPath: null, kind });
+
+export const branch = (name: string, extra: Partial<Branch> = {}): Branch => ({
+  name,
+  remote: false,
+  time: Date.now() / 1000 - 3 * 86_400,
+  subject: `The latest in ${name}`,
+  ahead: 0,
+  behind: 0,
+  elsewhere: null,
   ...extra,
 });
 
@@ -163,6 +203,7 @@ const initial = () => ({
   ] as CodexModel[],
   projects: [] as Project[],
   agents: [] as Agent[],
+  servers: [] as Server[],
   team: { messages: [], files: {} } as Team,
   approvals: [] as Approval[],
   decisions: [] as Decision[],
@@ -177,6 +218,13 @@ const initial = () => ({
   contents: {} as Record<string, string>,
   /** One file, whichever is asked for. */
   sides: { before: { kind: "text", text: "old" }, after: { kind: "text", text: "new" }, version: "1" } as Sides,
+  staging: { isRepository: true, branch: "main", upstream: "origin/main", hasRemote: true, ahead: 0, behind: 0, staged: [], unstaged: [] } as Staging,
+  branches: { current: "main", main: "main", branches: [branch("main")] } as Branches,
+  /** What is on another branch, and what differs there. */
+  branchFiles: { paths: [], more: false } as Files,
+  branchChanges: [] as Change[],
+  history: [] as Commit[],
+  found: { files: [], count: 0, more: false } as Found,
   /** How many files the window says are not saved. */
   unsaved: 0,
   /** What the native folder picker and confirmation dialog answer. */
@@ -197,6 +245,7 @@ const READS: Record<string, Handler> = {
   list_codex_models: () => backend.codexModels,
   list_projects: () => backend.projects,
   list_agents: () => backend.agents,
+  list_servers: () => backend.servers,
   get_team: () => backend.team,
   list_approvals: () => backend.approvals,
   list_decisions: () => backend.decisions,
@@ -209,6 +258,14 @@ const READS: Record<string, Handler> = {
   read_file: () => backend.sides,
   list_made: ({ limit }) => ({ ...backend.made, files: backend.made.files.slice(0, limit) }),
   read_made: ({ path }) => new TextEncoder().encode(backend.contents[path] ?? "").buffer,
+  get_staging: () => backend.staging,
+  list_branches: () => backend.branches,
+  list_branch_files: () => backend.branchFiles,
+  compare_branch: () => backend.branchChanges,
+  read_branch_file: () => backend.sides,
+  list_file_history: () => backend.history,
+  get_line_author: () => null,
+  search_code: () => backend.found,
   note_unsaved: ({ count }) => void (backend.unsaved = count),
   list_memory: () => backend.memory.filter((entry) => entry.layer !== "session"),
   list_memory_sessions: ({ agentId }) => backend.memory.filter((it) => it.layer === "session" && it.agentId === agentId),
@@ -231,6 +288,33 @@ const WRITES: Record<string, Handler> = {
     backend.sides = { ...backend.sides, after: { kind: "text", text }, version: `${version}+` };
     return backend.sides.version;
   },
+  make_file: ({ path, isFolder }) => {
+    if (!isFolder) backend.files = { ...backend.files, paths: [...backend.files.paths, path] };
+  },
+  rename_file: ({ from, to }) => {
+    backend.files = { ...backend.files, paths: backend.files.paths.map((path) => (path === from ? to : path)) };
+  },
+  trash_file: ({ path }) => {
+    backend.files = { ...backend.files, paths: backend.files.paths.filter((it) => it !== path) };
+  },
+  stage_files: ({ paths, staged }) => {
+    const { staged: inside, unstaged: outside } = backend.staging;
+    const moved = (staged ? outside : inside).filter((it) => paths.includes(it.path));
+    const stay = (items: Item[]) => items.filter((it) => !moved.includes(it));
+    backend.staging = staged
+      ? { ...backend.staging, staged: [...inside, ...moved], unstaged: stay(outside) }
+      : { ...backend.staging, staged: stay(inside), unstaged: [...outside, ...moved] };
+  },
+  write_commit_message: () => "Say it in one line",
+  commit_changes: ({ message }) => {
+    const { staged, unstaged, ahead } = backend.staging;
+    const files = (staged.length > 0 ? staged : unstaged).length;
+    backend.staging = { ...backend.staging, ahead: ahead + 1, staged: [], unstaged: staged.length > 0 ? unstaged : [] };
+    return { id: "c0ffee", subject: message.split("\n")[0], files, notPushed: null };
+  },
+  push_commits: () => void (backend.staging = { ...backend.staging, ahead: 0 }),
+  undo_commit: () => "Say it in one line",
+  replace_code: ({ paths }) => ({ files: paths.length, count: paths.length, skipped: [] }),
   update_settings: ({ patch }) => {
     backend.settings = { ...backend.settings, ...patch };
     void emit("settings:changed");
@@ -265,6 +349,7 @@ export function useBackend() {
     clearDrafts();
     hideShells();
     clearEdits();
+    clearLayouts();
     forgetKept();
     localStorage.clear();
     backend = initial();

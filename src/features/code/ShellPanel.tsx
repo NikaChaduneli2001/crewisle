@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { ChevronDown, Columns2, Plus, Trash2, type LucideIcon } from "lucide-react";
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { drag } from "../../components/drag";
 import { useCommand } from "../../hooks/useCommand";
 import { useLive } from "../../hooks/useLive";
@@ -22,10 +22,12 @@ interface Props {
   agentId: string;
   /** Called when a command may have changed files. */
   onSettled: () => void;
+  /** It fills its place from edge to edge, without round corners. */
+  isFlat?: boolean;
 }
 
 /** Terminals below the code, for what the person does there: to push, to try something, or to let it run. */
-export function ShellPanel({ agentId, onSettled }: Props) {
+export function ShellPanel({ agentId, onSettled, isFlat }: Props) {
   const { tabs, active, widths } = useShells(agentId);
   const [height, setHeight] = useState(() => Number(localStorage.getItem(HEIGHT)) || USUAL_HEIGHT);
   const loadGit = useCallback(() => getAgentGit(agentId), [agentId]);
@@ -40,7 +42,12 @@ export function ShellPanel({ agentId, onSettled }: Props) {
   const add = useCallback(() => addShell(agentId, false), [agentId]);
   const split = useCallback(() => addShell(agentId, true), [agentId]);
   useCommand("t", add);
-  useCommand("\\", split);
+  const root = useRef<HTMLElement>(null);
+  // In the editor the same keys split the code, unless the keyboard is here.
+  const splitByKeys = useCallback(() => {
+    if (!isFlat || root.current?.contains(document.activeElement)) split();
+  }, [isFlat, split]);
+  useCommand("\\", splitByKeys);
 
   // After `exit`, or when it was ended.
   useEffect(() => {
@@ -71,9 +78,12 @@ export function ShellPanel({ agentId, onSettled }: Props) {
   };
   return (
     <section
+      ref={root}
       aria-label="Terminal"
       style={{ height }}
-      className="relative mt-2 flex max-h-[58%] shrink-0 animate-rise flex-col overflow-hidden rounded-2xl bg-canvas ring-1 ring-white/8 ring-inset"
+      className={`relative flex max-h-[58%] shrink-0 flex-col overflow-hidden bg-canvas ${
+        isFlat ? "border-t border-line" : "mt-2 animate-rise rounded-2xl ring-1 ring-white/8 ring-inset"
+      }`}
     >
       <div
         role="separator"

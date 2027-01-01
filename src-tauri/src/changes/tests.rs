@@ -87,6 +87,13 @@ fn text(text: &str) -> Content {
 }
 
 #[test]
+fn a_file_can_be_opened_before_anyone_looked_at_the_changes() {
+    let w = world(true);
+    w.write("a.txt", "now\n");
+    assert_eq!(w.read(Since::Commit, "a.txt"), (text("one\ntwo\nthree\n"), text("now\n")));
+}
+
+#[test]
 fn a_task_shows_its_own_changes_even_when_they_are_committed() {
     let w = world(true);
     w.write("a.txt", "one\ntwo\nthree\nmine\n");

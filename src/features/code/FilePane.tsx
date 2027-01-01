@@ -1,4 +1,4 @@
-import { Eye, FileDiff, FileCode, Save, Undo2, type LucideIcon } from "lucide-react";
+import { Eye, FileCode, Save, Undo2, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Button } from "../../components/Controls";
 import { useKept } from "../../hooks/useLive";
@@ -11,7 +11,7 @@ import { DiffView } from "./DiffView";
 import { folderOf, nameOf } from "./tree";
 import { textOf, useEditing } from "./useEditing";
 
-const NOT_SHOWN: Record<Exclude<Content["kind"], "text" | "missing">, string> = {
+export const NOT_SHOWN: Record<Exclude<Content["kind"], "text" | "missing">, string> = {
   binary: "This file is not text, so there is nothing to read here.",
   too_large: "This file is too large to show here.",
   submodule: "This is another repository inside this one.",
@@ -27,8 +27,8 @@ interface Props {
   look: unknown;
   /** Shows only what changed, on two sides or one. Without it the whole file is shown. */
   diff?: "split" | "unified";
-  /** Goes to the other way to look at the file. */
-  onSwitch?: () => void;
+  /** Shows all of it, in the editor. */
+  onWholeFile?: () => void;
   /** Shows it as it is meant to be read. */
   onRead?: () => void;
   /** Called with each change the person makes. */
@@ -38,7 +38,7 @@ interface Props {
 }
 
 /** One file, with its name above it. Give it the file as its key. */
-export function FilePane({ agentId, since, path, change, look, diff, onSwitch, onRead, onEdit, onSaved }: Props) {
+export function FilePane({ agentId, since, path, change, look, diff, onWholeFile, onRead, onEdit, onSaved }: Props) {
   const oldPath = change?.oldPath ?? null;
   // `look` is not used, but asks for a new one.
   const load = useCallback(() => readFile(agentId, since, path, oldPath), [agentId, since, path, oldPath, look]);
@@ -101,9 +101,6 @@ export function FilePane({ agentId, since, path, change, look, diff, onSwitch, o
         </p>
         {isChanged && <UnsavedDot />}
         {diff && change && <Counts added={change.added} removed={change.removed} />}
-        {!diff && change?.kind === "deleted" && !isChanged && (
-          <span className="shrink-0 text-removed">Deleted. This is how it was</span>
-        )}
         {sides?.after.kind === "text" && !edit && (
           <span className="shrink-0 text-faint" title="It is a link, is protected, or is not in UTF-8.">
             Read only
@@ -126,9 +123,9 @@ export function FilePane({ agentId, since, path, change, look, diff, onSwitch, o
               Read
             </HeaderButton>
           )}
-          {onSwitch && (
-            <HeaderButton icon={diff ? FileCode : FileDiff} onClick={onSwitch}>
-              {diff ? "Whole file" : "Only changes"}
+          {onWholeFile && (
+            <HeaderButton icon={FileCode} onClick={onWholeFile}>
+              Whole file
             </HeaderButton>
           )}
         </div>
@@ -139,29 +136,48 @@ export function FilePane({ agentId, since, path, change, look, diff, onSwitch, o
         </p>
       )}
       {isBehind && (
-        <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-line bg-waiting/10 py-1.5 pr-2 pl-4">
-          <p className="min-w-0 flex-1 text-waiting">
-            {sides?.after.kind === "missing"
-              ? "This file was deleted while you were changing it."
-              : comparing
-                ? "On the left is the file as it is now, on the right is yours."
-                : "Someone else changed the same lines meanwhile."}
-          </p>
-          {sides?.after.kind === "text" && (
-            <Button aria-pressed={comparing} onClick={() => setComparing(!comparing)}>
-              {comparing ? "Back" : "Compare"}
-            </Button>
-          )}
-          <Button onClick={() => void file.discard()}>Discard mine</Button>
-          <Button onClick={() => void file.save()}>Save mine</Button>
-        </div>
+        <BehindBar
+          isGone={sides?.after.kind === "missing"}
+          comparing={comparing}
+          onCompare={sides?.after.kind === "text" ? () => setComparing(!comparing) : undefined}
+          onDiscard={() => void file.discard()}
+          onSave={() => void file.save()}
+        />
       )}
       <div className="min-h-0 flex-1">{content}</div>
     </section>
   );
 }
 
-const Remark = ({ children }: { children: ReactNode }) => <p className="px-5 py-4 text-muted">{children}</p>;
+interface BehindProps {
+  isGone: boolean;
+  comparing: boolean;
+  onCompare?: () => void;
+  onDiscard: () => void;
+  onSave: () => void;
+}
+
+/** Someone else changed the same lines of a file, so the person has to choose. */
+export const BehindBar = ({ isGone, comparing, onCompare, onDiscard, onSave }: BehindProps) => (
+  <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-line bg-waiting/10 py-1.5 pr-2 pl-4">
+    <p className="min-w-0 flex-1 text-waiting">
+      {isGone
+        ? "This file was deleted while you were changing it."
+        : comparing
+          ? "On the left is the file as it is now, on the right is yours."
+          : "Someone else changed the same lines meanwhile."}
+    </p>
+    {onCompare && (
+      <Button aria-pressed={comparing} onClick={onCompare}>
+        {comparing ? "Back" : "Compare"}
+      </Button>
+    )}
+    <Button onClick={onDiscard}>Discard mine</Button>
+    <Button onClick={onSave}>Save mine</Button>
+  </div>
+);
+
+export const Remark = ({ children }: { children: ReactNode }) => <p className="px-5 py-4 text-muted">{children}</p>;
 
 interface HeaderButtonProps {
   icon: LucideIcon;

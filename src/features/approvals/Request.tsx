@@ -9,7 +9,7 @@ import type { Agent, Approval } from "../../types";
 import { useWaited } from "../agents/AgentStatus";
 
 /** Reject and Approve. They count only a moment after a request appeared, as it may come up right under a click. */
-function useDecision(approval: Approval) {
+export function useDecision(approval: Approval) {
   const { run, error, busy } = useAction();
   const settled = useSettled();
   const decide = (approve: boolean) => void run(() => decideApproval(approval.id, approve));

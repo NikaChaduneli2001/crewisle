@@ -29,7 +29,7 @@ test("reopens the last page when the setting asks for it", async () => {
 
 test("every page opens from the top of the window and by shortcut", async () => {
   render(<App />);
-  for (const name of ["Projects", "Accounts", "Memory", "Activity", "Settings", "Agents"]) {
+  for (const name of ["Projects", "Localhost", "Accounts", "Memory", "Activity", "Settings", "Agents"]) {
     await userEvent.click(await screen.findByRole("button", { name }));
     await screen.findByRole("heading", { name, level: 1 });
   }
@@ -86,8 +86,8 @@ test("shortcuts need Cmd alone and a page that exists", () => {
   const press = (key: string, extra = {}) =>
     pageForShortcut({ key, metaKey: true, altKey: false, ctrlKey: false, shiftKey: false, ...extra });
   expect(press("1")).toBe("agents");
-  expect(press("6")).toBe("settings");
-  expect(press("7")).toBeUndefined();
+  expect(press("7")).toBe("settings");
+  expect(press("8")).toBeUndefined();
   expect(press("n")).toBe("new task");
   expect(press("1", { shiftKey: true })).toBeUndefined();
   expect(press("1", { metaKey: false })).toBeUndefined();

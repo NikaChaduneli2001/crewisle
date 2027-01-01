@@ -4,11 +4,13 @@ mod agents;
 mod changes;
 mod cli;
 mod database;
+mod editor;
 mod environment;
 mod error;
 mod events;
 mod hooks;
 mod island;
+mod localhost;
 mod log;
 mod memory;
 mod notices;
@@ -38,6 +40,7 @@ use accounts::SignIns;
 use agents::Runtime;
 use changes::Unsaved;
 use database::Database;
+use localhost::Monitor;
 use shell::Shells;
 
 const MAIN_WINDOW: &str = "main";
@@ -107,6 +110,11 @@ impl DataDir {
     fn snapshots(&self) -> PathBuf {
         self.0.join("snapshots")
     }
+
+    /// Where a model is asked something that has nothing to do with any folder. It stays empty.
+    fn questions(&self) -> PathBuf {
+        self.0.join("questions")
+    }
 }
 
 pub fn run() {
@@ -137,6 +145,7 @@ pub fn run() {
         .manage(SignIns::default())
         .manage(Shells::default())
         .manage(Unsaved::default())
+        .manage(Monitor::default())
         .menu(menu)
         // macOS may end the process that draws the window, such as when memory runs out. The
         // agents don't live there, so the window only has to be drawn again.
@@ -166,6 +175,7 @@ pub fn run() {
             memory::start(app.handle());
             island::start(app.handle())?;
             notices::start(app.handle())?;
+            localhost::start(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -223,7 +233,27 @@ pub fn run() {
             changes::note_unsaved,
             changes::read_file,
             changes::save_file,
+            editor::branches::compare_branch,
+            editor::branches::get_line_author,
+            editor::branches::list_branch_files,
+            editor::branches::list_branches,
+            editor::branches::list_file_history,
+            editor::branches::read_branch_file,
+            editor::branches::switch_branch,
+            editor::commit::commit_changes,
+            editor::commit::get_staging,
+            editor::commit::push_commits,
+            editor::commit::stage_files,
+            editor::commit::undo_commit,
+            editor::commit::write_commit_message,
+            editor::files::make_file,
+            editor::files::rename_file,
+            editor::files::trash_file,
+            editor::search::replace_code,
+            editor::search::search_code,
             environment::get_environment,
+            localhost::list_servers,
+            localhost::stop_server,
             memory::add_memory,
             memory::delete_memory,
             memory::edit_memory,

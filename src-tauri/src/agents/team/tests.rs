@@ -214,6 +214,45 @@ fn a_lead_is_done_once_its_helper_has_reported() {
     assert_eq!(w.ends(LEAD, "Tester is at it"), (Status::Running, "Waits for Tester".into()));
 }
 
+/// Claude Code shortens a long conversation by itself too, minutes after the work is over, and says
+/// then that a session has started.
+#[test]
+fn shortening_a_conversation_leaves_an_agent_as_it_is() {
+    let w = world();
+    let tester = w.helper("Tester");
+    let shortens = |id: &str| {
+        w.report(id, "SessionStart", json!({ "source": "compact" }));
+        w.state(id)
+    };
+    w.looks(&tester);
+    assert_eq!(shortens(&tester).0, Status::Running, "in the middle of its work");
+    let done = w.ends(&tester, "All pass");
+    assert_eq!(done, (Status::Completed, "All pass".into()));
+    assert_eq!(shortens(&tester), done, "it has finished and waits for nobody");
+
+    w.reads(LEAD);
+    let done = w.ends(LEAD, "Done");
+    assert_eq!(shortens(LEAD), done);
+    w.until("the helper's process is gone", || !w.runtime.is_connected(&tester));
+}
+
+#[test]
+fn a_helper_that_only_waits_ends_with_the_work_unless_the_person_writes_there() {
+    let w = world();
+    let (tester, designer) = (w.helper("Tester"), w.helper("Designer"));
+    for id in [&tester, &designer] {
+        w.ends(id, "Done");
+        w.report(id, "SessionStart", json!({ "source": "clear" }));
+        assert_eq!(w.state(id), (Status::WaitingInput, "Ready for instructions".into()));
+    }
+    w.runtime.type_keys(&designer, "And").unwrap();
+    w.reads(LEAD);
+    assert_eq!(w.ends(LEAD, "All done").0, Status::Completed);
+    w.until("the one that is not needed has ended", || !w.runtime.is_connected(&tester));
+    thread::sleep(Duration::from_millis(200));
+    assert!(w.runtime.is_connected(&designer), "the person is writing to it");
+}
+
 #[test]
 fn nobody_is_brought_in_without_need() {
     let w = world();

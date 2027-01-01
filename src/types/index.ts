@@ -125,6 +125,80 @@ export interface Project {
   createdAt: string;
 }
 
+/** How much something used at a time, which is in milliseconds since 1970. */
+export interface Point {
+  at: number;
+  cpu: number;
+  memory: number;
+}
+
+/** Who started something that listens on localhost. */
+export type Origin =
+  | {
+      kind: "agent";
+      /** Null if it is no longer there to be opened. */
+      id: string | null;
+      name: string;
+      provider: Provider | null;
+      /** What it worked on then. */
+      task: string | null;
+      /** It is not running any more, but this still is. */
+      isLeft: boolean;
+    }
+  /** One of the person's own in Crewisle, in the folder of an agent. */
+  | { kind: "terminal"; agentId: string | null }
+  /** Claude Code or Codex, but not as an agent of Crewisle. */
+  | { kind: "tool"; provider: Provider; app: string | null }
+  | {
+      kind: "app";
+      name: string;
+      /** It was started there, but no longer belongs to it. */
+      isOver: boolean;
+    }
+  | { kind: "docker"; image: string }
+  | { kind: "service"; name: string }
+  | { kind: "itself" | "crewisle" | "system" | "unknown" };
+
+export type Place =
+  | { kind: "project"; id: string; name: string }
+  /** One that is no project. */
+  | { kind: "folder"; name: string }
+  /** Apps and services, which work in no folder of the person. */
+  | { kind: "programs" | "system" };
+
+/** A program that listens on a port of this Mac, with all that belongs to it. */
+export interface Server {
+  id: string;
+  /** The first one is what it is known by. */
+  ports: number[];
+  /** It can be reached from other devices too. */
+  isOpen: boolean;
+  connections: number;
+  name: string;
+  /** What was written to start it. */
+  command: string;
+  /** What listens, if that is not the command itself. */
+  program: string | null;
+  pid: number | null;
+  processes: number;
+  place: Place;
+  folder: string | null;
+  /** The folder within that of its place. */
+  inner: string | null;
+  origin: Origin;
+  startedAt: string | null;
+  /** Of one core, in percent. Null until it was looked at twice. */
+  cpu: number | null;
+  /** In bytes. */
+  memory: number;
+  /** The last half hour, as far as Crewisle was open. */
+  curve: Point[];
+  /** Whether a browser may have something to show for it. */
+  opens: boolean;
+  /** What ending it takes. Only what was started in Crewisle is ended without a question. */
+  stop: "now" | "ask" | "data" | "quit" | "service" | "container" | "never";
+}
+
 export type GitStatus =
   | {
       state: "repository";
@@ -256,6 +330,124 @@ export interface Agent {
   leadId: string | null;
   /** What in the task called for it, in that one's words. */
   purpose: string | null;
+  /** Its own plan. Empty for one that has made none. */
+  steps: PlanStep[];
+  /** Where in its folder it writes, or wrote last. */
+  writing: Writing | null;
+}
+
+export interface PlanStep {
+  text: string;
+  state: "waiting" | "doing" | "done";
+}
+
+export interface Writing {
+  path: string;
+  /** Counted from 1. */
+  line: number;
+  /** It has not gone on to something else. */
+  now: boolean;
+}
+
+export interface Branches {
+  /** Null when a commit is checked out instead of a branch. */
+  current: string | null;
+  /** The one that the others are measured by. */
+  main: string | null;
+  branches: Branch[];
+}
+
+export interface Branch {
+  name: string;
+  /** Only a remote has it. */
+  remote: boolean;
+  /** Of its latest commit, in seconds since 1970. */
+  time: number;
+  subject: string;
+  /** In commits, measured by the main one. */
+  ahead: number | null;
+  behind: number | null;
+  /** Another folder that has it checked out. */
+  elsewhere: string | null;
+}
+
+export interface Commit {
+  id: string;
+  author: string;
+  /** In seconds since 1970. */
+  time: number;
+  subject: string;
+  /** What the file was called then. */
+  path: string;
+}
+
+/** Who wrote a line. */
+export interface Author {
+  /** Null for a line that is not committed yet. */
+  commit: string | null;
+  author: string;
+  time: number;
+  subject: string;
+}
+
+export interface Query {
+  text: string;
+  case: boolean;
+  word: boolean;
+  regex: boolean;
+}
+
+export interface Match {
+  /** Counted from 1. */
+  line: number;
+  /** Where in the line it is, and how long. */
+  at: number;
+  length: number;
+  before: string;
+  found: string;
+  after: string;
+}
+
+export interface Found {
+  files: { path: string; matches: Match[] }[];
+  count: number;
+  /** There are more than are listed. */
+  more: boolean;
+}
+
+export interface Replaced {
+  files: number;
+  count: number;
+  /** Files that could not be written, or that changed meanwhile. */
+  skipped: string[];
+}
+
+export interface Item {
+  path: string;
+  oldPath: string | null;
+  kind: Change["kind"] | "conflict";
+}
+
+/** What a commit would hold. */
+export interface Staging {
+  isRepository: boolean;
+  branch: string | null;
+  /** The branch of the remote that it goes with, if it has been pushed before. */
+  upstream: string | null;
+  hasRemote: boolean;
+  ahead: number;
+  behind: number;
+  staged: Item[];
+  /** What is changed and not staged. A file can be in both. */
+  unstaged: Item[];
+}
+
+export interface Committed {
+  id: string;
+  subject: string;
+  files: number;
+  /** Why it was not pushed, if it should have been. */
+  notPushed: string | null;
 }
 
 /** What the members of a team write each other and the person. */

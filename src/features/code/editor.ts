@@ -113,6 +113,12 @@ export function indentOf(text: string) {
 
 const fromOutside = Annotation.define<boolean>();
 
+/** Tells what the text is after each change that was made in the editor itself. */
+export const onTyped = (told: (text: string) => void): Extension =>
+  EditorView.updateListener.of(({ docChanged, state, transactions }) => {
+    if (docChanged && !transactions.some((it) => it.annotation(fromOutside))) told(state.doc.toString());
+  });
+
 /** For code that can be changed too. `onEdit` is told what it says then. */
 export const writer = (text: string, onEdit: (text: string) => void): Extension => [
   CODE,
@@ -121,9 +127,7 @@ export const writer = (text: string, onEdit: (text: string) => void): Extension 
   indentOnInput(),
   bracketMatching(),
   keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
-  EditorView.updateListener.of(({ docChanged, state, transactions }) => {
-    if (docChanged && !transactions.some((it) => it.annotation(fromOutside))) onEdit(state.doc.toString());
-  }),
+  onTyped(onEdit),
 ];
 
 /** Shows another text. Undoing leaves it alone, since nobody typed it. */

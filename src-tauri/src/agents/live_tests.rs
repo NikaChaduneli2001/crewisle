@@ -64,6 +64,7 @@ async fn messages(State(sent): State<Sent>, Json(body): Json<Value>) -> Response
         let (tool, input) = match step {
             Step::Run(command) => ("Bash", json!({ "command": command, "description": "Test command" })),
             Step::Edit(path, text) => ("Write", json!({ "file_path": path, "content": text })),
+            Step::Tool(tool, input) => (tool, input),
             Step::Crew("create_helper", input) => ("mcp__crewisle__create_helper", input),
             Step::Crew("message_agent", input) => ("mcp__crewisle__message_agent", input),
             Step::Crew("see_all_work", input) => ("mcp__crewisle__see_all_work", input),
@@ -150,6 +151,8 @@ pub(super) enum Step {
     Edit(String, &'static str),
     /// A tool for a team, by its name.
     Crew(&'static str, Value),
+    /// A tool of the program's own, by its name.
+    Tool(&'static str, Value),
     /// An agent of Claude Code's own, in the background.
     Agent(&'static str, String),
     /// Ends the turn after that long, or with these words.
@@ -490,6 +493,23 @@ fn agents_on_one_project_run_side_by_side_and_resume() {
     assert!(w.runtime.approvals().is_empty(), "resuming repeats nothing");
     w.assign(&one, "Say hello");
     w.until_status(&one, Status::Completed);
+}
+
+#[test]
+#[ignore = "runs the real Claude Code"]
+fn a_finished_agent_stays_finished_when_its_conversation_is_shortened() {
+    let w = world(true);
+    let id = w.agent("a1", ExecutionMode::Shared);
+    w.assign(&id, "Say hello");
+    w.until_status(&id, Status::Completed);
+    let was = w.get(&id).activity;
+    w.press(&id, "/compact");
+    w.press(&id, "\r");
+    w.until(&id, "it is shortened", || w.screen(&id).contains("Compacted"));
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!((w.get(&id).status, w.get(&id).activity), (Status::Completed, was));
+    w.assign(&id, "Say hello again");
+    w.until_status(&id, Status::Completed);
 }
 
 /// Has an agent begin a new conversation, leave it with nothing in it, and go back to the one before.
@@ -973,4 +993,108 @@ fn memory_is_shared_by_accounts_and_kept_within_projects() {
     let summary = "SELECT content FROM memory_entries WHERE layer = 'session' ORDER BY rowid LIMIT 1";
     let summary: String = w.db.lock().unwrap().query_row(summary, [], |row| row.get(0)).unwrap();
     assert!(summary.contains("“NOTE<decision|Stripe|Chosen for its reports.|>” Done. All done."), "{summary}");
+}
+
+/// Has an agent start a server, which has to be known as its own. If it `stays`, also when the agent is gone.
+pub(super) fn starts_a_server(w: &World, id: &str, run: impl Fn(&str) -> String, stays: bool) {
+    use crate::localhost::tests::{at, free_port, SERVER};
+    let port = free_port();
+    fs::write(w.project.join("server.js"), SERVER).unwrap();
+    let node = environment::find("node").expect("Node is installed");
+    fs::write(w.project.join("start.sh"), format!("{} '{}' server.js $1 {}", if stays { "nohup" } else { "exec" }, node.display(), if stays { ">/dev/null 2>&1 &" } else { "" })).unwrap();
+    let task = run(&format!("sh start.sh {port}"));
+    w.assign(id, &task);
+    w.runtime.decide(&w.request(id).id, true, Via::App).unwrap();
+    w.until(id, "the server listens", || at(port, &w.db, &w.runtime).is_some());
+    let shown = || at(port, &w.db, &w.runtime).unwrap().0;
+    let server = shown();
+    let origin = json!({ "kind": "agent", "id": id, "name": "Agent a1", "provider": w.get(id).provider, "task": task, "isLeft": false });
+    assert_eq!(server["origin"], origin, "{server:#}");
+    assert_eq!((&server["name"], &server["command"]), (&json!("server.js"), &json!(format!("node server.js {port}"))));
+    assert_eq!((&server["place"], &server["stop"]), (&json!({ "kind": "project", "id": "p", "name": "P" }), &json!("now")));
+    w.until_status(id, Status::Completed);
+    if stays {
+        w.runtime.stop(id).unwrap();
+        w.until(id, "it ends", || !w.get(id).connected);
+        thread::sleep(Duration::from_secs(1));
+        let server = shown();
+        assert_eq!((&server["origin"]["isLeft"], &server["origin"]["name"]), (&json!(true), &json!("Agent a1")), "{server:#}");
+    }
+    at(port, &w.db, &w.runtime).unwrap().1();
+    assert!(at(port, &w.db, &w.runtime).is_none());
+}
+
+#[test]
+#[ignore = "runs the real Claude Code"]
+fn a_server_that_an_agent_left_running_is_known_as_its_own() {
+    let w = world(true);
+    let id = w.agent("a1", ExecutionMode::Shared);
+    starts_a_server(&w, &id, |command| format!("RUN<{command}>"), true);
+}
+
+/// `steps` make a plan of two, begin with the first one, change the fifth line of a file, and are
+/// through with both.
+pub(super) fn tells_how_far_it_is(w: &World, steps: impl Fn(&Path) -> Vec<Step>) {
+    let file = w.project.join("a.txt");
+    fs::write(&file, "one\ntwo\nthree\nfour\nfive\nsix\n").unwrap();
+    let id = w.agent("a1", ExecutionMode::Shared);
+    w.assign(&id, &script(steps(&file)));
+    let request = w.request(&id);
+    let plan = |one: &str, two: &str| json!([{ "text": "Read it", "state": one }, { "text": "Change it", "state": two }]);
+    let agent = w.get(&id);
+    assert_eq!(json!(agent.steps), plan("doing", "waiting"));
+    assert_eq!(json!(agent.writing), json!({ "path": "a.txt", "line": 5, "now": true }));
+
+    w.runtime.decide(&request.id, true, Via::App).unwrap();
+    w.until_status(&id, Status::Completed);
+    assert!(fs::read_to_string(&file).unwrap().contains("FIVE"));
+    let agent = w.get(&id);
+    assert_eq!(json!(agent.steps), plan("done", "done"));
+    assert_eq!(json!(agent.writing), json!({ "path": "a.txt", "line": 5, "now": false }));
+
+    w.assign(&id, "Something else");
+    w.until(&id, "a plan that is done with is gone", || w.get(&id).steps.is_empty());
+}
+
+#[test]
+#[ignore = "runs the real Claude Code"]
+fn the_plan_and_the_place_of_writing_are_known() {
+    tells_how_far_it_is(&world(true), |file| {
+        let task = |name: &str| json!({ "subject": name, "description": name, "activeForm": name });
+        let state = |id: &str, state: &str| json!({ "taskId": id, "status": state });
+        vec![
+            Step::Tool("ToolSearch", json!({ "query": "select:TaskCreate,TaskUpdate,TaskList" })),
+            Step::Tool("TaskCreate", task("Read it")),
+            Step::Tool("TaskCreate", task("Change it")),
+            Step::Tool("TaskUpdate", state("1", "in_progress")),
+            Step::Tool("Read", json!({ "file_path": file })),
+            Step::Tool("Edit", json!({ "file_path": file, "old_string": "five", "new_string": "FIVE" })),
+            Step::Tool("TaskUpdate", state("1", "completed")),
+            Step::Tool("TaskUpdate", state("2", "completed")),
+        ]
+    });
+}
+
+/// A question without an agent reaches the model with nothing but its two texts.
+pub(super) fn answers_without_an_agent(w: &World, provider: Provider) {
+    let cli = Cli::locate(&w.db, provider).unwrap();
+    let home = w.project.with_file_name("a1");
+    let place = w.data_dir.questions();
+    assert_eq!(cli.ask(&home, &place, "Write a message for a commit.", "Changes: +one").unwrap(), "All done.");
+    let sent = w.sent.lock().unwrap();
+    let body = sent.iter().map(Value::to_string).find(|body| body.contains("Changes: +one")).expect("it was asked");
+    assert!(body.contains("Write a message for a commit."));
+    assert!(!body.contains("crewisle"), "{body}");
+    assert_eq!(fs::read_dir(&place).unwrap().count(), 0, "nothing is left behind");
+}
+
+#[test]
+#[ignore = "runs the real Claude Code"]
+fn claude_answers_a_question_without_an_agent() {
+    let w = world(true);
+    answers_without_an_agent(&w, Provider::Claude);
+    let asked = w.sent.lock().unwrap().clone();
+    let body = asked.iter().find(|body| body.to_string().contains("Changes: +one")).unwrap();
+    assert!(!has_tools(body), "it can only answer");
+    assert!(body["model"].as_str().unwrap().contains("haiku"), "{}", body["model"]);
 }

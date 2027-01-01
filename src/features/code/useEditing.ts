@@ -10,8 +10,11 @@ import { follow, type FileState } from "./merge";
 
 export const textOf = (content: Content) => (content.kind === "text" ? unified(content.text) : "");
 
-/** One file with what the person makes of it, while an agent may be at the same file. */
-export function useEditing(agentId: string, path: string, sides: Sides | undefined, onSaved: () => void) {
+/**
+ * One file with what the person makes of it, while an agent may be at the same file. Where several
+ * are on screen, ⌘S is only for the one that `hasKeyboard`.
+ */
+export function useEditing(agentId: string, path: string, sides: Sides | undefined, onSaved: () => void, hasKeyboard = true) {
   const { run, busy, error } = useAction();
   const kept = useEdit(agentId, path);
   const file = useMemo<FileState | undefined>(
@@ -50,7 +53,7 @@ export function useEditing(agentId: string, path: string, sides: Sides | undefin
       }),
     [run, agentId, path, file, onSaved],
   );
-  const canSave = isChanged && !isBehind && !busy;
+  const canSave = hasKeyboard && isChanged && !isBehind && !busy;
   useCommand("s", useCallback(() => void (canSave && save()), [canSave, save]));
 
   const discard = async () => {

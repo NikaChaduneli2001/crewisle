@@ -700,13 +700,21 @@ impl Runtime {
         over
     }
 
+    /// Whether an agent is at its prompt with nothing to do there, and the person has nothing written in it.
+    fn is_free(&self, agent: &Agent) -> bool {
+        let Some(session) = self.session(&agent.id).filter(|_| self.is_connected(&agent.id)) else { return false };
+        let live = lock(&session.live);
+        let is_idle = agent.status == Status::WaitingInput && live.question.is_none() && !live.draft;
+        agent.status == Status::Completed || is_idle
+    }
+
     /// Ends the sessions of helpers that have nothing to do once the whole work is done. Each goes on
     /// with its conversation when someone writes to it.
     pub(super) fn dismiss(&self, team: &str) {
         let (runtime, team) = (self.clone(), team.to_owned());
         thread::spawn(move || {
             let helpers = members(runtime.db(), &team).unwrap_or_default().into_iter().skip(1);
-            for helper in helpers.filter(|helper| helper.status == Status::Completed && runtime.is_connected(&helper.id)) {
+            for helper in helpers.filter(|helper| runtime.is_free(helper)) {
                 // Nobody writes to it meanwhile.
                 let _turn = lock(&runtime.teams().turn);
                 if store::mail(runtime.db(), &team, &helper.id).is_ok_and(|mail| mail.is_empty()) {

@@ -1,6 +1,7 @@
 //! The command line tools that do the work: Claude Code and Codex. This is the only place that
 //! starts one of them for an account. What a session is started with is in `agents/command.rs`.
 
+mod ask;
 pub mod trust;
 
 use std::{
